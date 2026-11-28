@@ -80,9 +80,6 @@ sys.path.insert(0, str(FRAMEWORK_DIR / "orchestrator" / "mcp"))
 # Remove system PYTHONPATH so subprocesses use only the venv's packages.
 os.environ.pop("PYTHONPATH", None)
 
-# Set env vars before any subprocess calls — inherited by all spawned MCP servers
-os.environ["EMBEDDING_MODEL_PATH"] = str(FRAMEWORK_DIR / "models" / "granite-embedding-small-english-r2")
-
 try:
     import yaml
 except ImportError:
@@ -102,7 +99,18 @@ if not CONFIG_PATH.exists():
     sys.exit(1)
 
 with open(CONFIG_PATH) as f:
-    config = yaml.safe_load(f)
+    config = yaml.safe_load(f) or {}
+
+# The model folder the servers use: `model_path` from the config, or the bundled models/ folder.
+# Set before any server starts (each one inherits it).
+sys.path.insert(0, str(FRAMEWORK_DIR / "repo-agent" / "mcp"))
+from codegraph.settings import model_dir  # noqa: E402  (standard library only)
+MODEL_DIR = model_dir(FRAMEWORK_DIR, config)
+if not MODEL_DIR.is_dir():
+    print(f"ERROR: embedding model folder not found: {MODEL_DIR}\n"
+          "       Set it on the setup page (Model step) or with model_path in orchestrator/mcp/config.yaml.")
+    sys.exit(1)
+os.environ["EMBEDDING_MODEL_PATH"] = str(MODEL_DIR)
 
 repos = config.get("repos", [])
 if not repos:

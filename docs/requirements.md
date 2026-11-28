@@ -143,8 +143,8 @@ Status: **done** (implemented and tested) · **in progress** · **planned** · *
 
 | Item | Status |
 |---|---|
-| Windows test run (T3) | open — the developer runs it |
-| `test_mcp.py` should honour the `model_path` setting (it always uses the bundled model) | open — offered, not yet approved |
+| Windows test run (T3) | parked — the developer runs `py tests\run_all.py` later |
+| `test_mcp.py` honours the `model_path` setting (uses the same model folder as the servers; stops with a clear message when the folder is missing) | done |
 
 ---
 

@@ -35,6 +35,7 @@ First release for VS Code with GitHub Copilot, on Windows and Linux, under the A
   and query settings (top_k, budget, candidate pool, rank fusion, impact depth, role weights),
   router settings; defaults shown, values validated, comments in config files kept.
 - **Typed paths** for the model folder (used in place, hash-checked) and for repositories.
+  `test_mcp.py` uses the same model folder as the servers (`model_path`, or the bundled one).
 - **Time estimate and batches** (step 6): each repository is divided into components; the
   time is estimated per component from a sample of the real code embedded on this computer,
   and files already in the GraphRAG are recognised. Large GraphRAGs can be created in
