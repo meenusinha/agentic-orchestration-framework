@@ -268,7 +268,11 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
 </div>
 
 <div class="modal" id="picker"><div class="sheet">
-  <div class="hd"><div class="row"><button id="pkUp">↑ Up</button><code id="pkPath" class="mono"></code></div></div>
+  <div class="hd"><div class="row"><button id="pkUp" title="Parent folder">↑ Up</button>
+    <input type="text" id="pkPath" class="mono" list="pkSugg" spellcheck="false" autocomplete="off" aria-label="Folder path"
+      placeholder="Type or paste a folder path, then press Enter" style="flex:1;min-width:0"><button id="pkGo">Go</button>
+    <datalist id="pkSugg"></datalist></div>
+    <div class="small" id="pkErr" role="alert" style="color:var(--bad,#b91c1c);min-height:1.2em;margin-top:4px"></div></div>
   <div class="bd" id="pkList"></div>
   <div class="ft"><span class="small spacer" id="pkHint"></span><button id="pkCancel">Cancel</button><button class="primary" id="pkSelect">Select this folder</button></div>
 </div></div>
@@ -1054,19 +1058,68 @@ $("#skipPreview").onclick = async () => {
   $("#skipPreview").disabled = false;
 };
 
-/* folder picker */
-let pickCb = null, pickPath = "";
-async function pick(cb, start) { pickCb = cb; await browse(start || pickPath || S.home); $("#picker").classList.add("open"); }
-async function browse(p) {
-  const d = await api("/api/fs?path=" + encodeURIComponent(p)); pickPath = d.path;
-  $("#pkPath").textContent = d.path; $("#pkUp").disabled = !d.parent; $("#pkUp").onclick = () => browse(d.parent);
-  $("#pkHint").textContent = d.git ? "This folder is a git repository." : (d.pickable === false ? "Choose a drive." : "");
+/* folder picker: click through folders, or type / paste a path as in the system's folder dialog
+   (~, $HOME or %USERPROFILE%, a drive such as D:, or a path relative to the folder shown);
+   Enter opens it, Tab completes a folder name, suggestions are listed while typing */
+let pickCb = null, pickPath = "", pickBase = "", pkCache = {}, pkTimer = null;
+const pkSep = v => Math.max(v.lastIndexOf("/"), v.lastIndexOf("\\"));
+async function pick(cb, start) {
+  pickCb = cb; pkCache = {}; $("#pkErr").textContent = "";
+  await browse(start || pickPath || S.home); $("#picker").classList.add("open"); $("#pkPath").focus();
+}
+async function browse(p, typed) {      // typed: a path the developer entered — report it if it isn't a folder
+  const d = await api("/api/fs?path=" + encodeURIComponent(p) + (typed ? "&base=" + encodeURIComponent(pickBase) : ""));
+  if (typed && !d.found) {
+    $("#pkErr").textContent = d.reason === "file" ? `${d.asked} is a file, not a folder.` : `Folder not found: ${d.asked}`;
+    return false;
+  }
+  $("#pkErr").textContent = ""; pickPath = d.path; pickBase = d.pickable === false ? "" : d.path;
+  $("#pkPath").value = d.path; $("#pkSugg").innerHTML = "";
+  $("#pkUp").disabled = !d.parent; $("#pkUp").onclick = () => browse(d.parent);
+  $("#pkHint").textContent = d.git ? "This folder is a git repository." : (d.pickable === false ? "Choose a drive, or type a path." : "");
   $("#pkSelect").disabled = d.pickable === false;
   $("#pkList").innerHTML = d.dirs.map(x => `<div class="dir" data-p="${esc(x.path)}">📁 ${esc(x.name)} ${x.git ? '<span class="badge">git</span>' : ""}</div>`).join("") || "<p class='small' style='padding:8px'>No sub-folders.</p>";
   document.querySelectorAll(".dir").forEach(el => el.onclick = () => browse(el.dataset.p));
+  return true;
 }
+async function pkMatches(v) {          // sub-folders of the typed folder whose names start with the typed rest
+  const i = pkSep(v); if (i < 0) return { head: "", names: [] };
+  const head = v.slice(0, i + 1), pre = v.slice(i + 1).toLowerCase();
+  const key = pickBase + "\n" + head;
+  const d = pkCache[key] || (pkCache[key] = await api("/api/fs?path=" + encodeURIComponent(head) + "&base=" + encodeURIComponent(pickBase)));
+  return { head, names: d.found ? d.dirs.map(x => x.name).filter(n => n.toLowerCase().startsWith(pre)) : [] };
+}
+async function pkSuggest() {
+  const v = $("#pkPath").value, m = await pkMatches(v);
+  if ($("#pkPath").value !== v) return;                     // typed on meanwhile
+  $("#pkSugg").innerHTML = m.names.slice(0, 50).map(n => `<option value="${esc(m.head + n)}">`).join("");
+}
+async function pkComplete() {          // Tab: the longest name all matches share; a single match gets a separator
+  const el = $("#pkPath"), v = el.value, m = await pkMatches(v);
+  if (!m.names.length) return;
+  let common = m.names[0];
+  for (const n of m.names) while (!n.toLowerCase().startsWith(common.toLowerCase())) common = common.slice(0, -1);
+  const sep = v[pkSep(v)] || "/";
+  const done = m.head + (m.names.length === 1 ? m.names[0] + sep : common);
+  if (done.length > v.length) el.value = done;
+  pkSuggest();
+}
+const pkGo = () => browse($("#pkPath").value, true);
+$("#pkGo").onclick = pkGo;
+$("#pkPath").oninput = () => { $("#pkErr").textContent = ""; $("#pkSelect").disabled = false;
+  clearTimeout(pkTimer); pkTimer = setTimeout(pkSuggest, 150); };
+$("#pkPath").onkeydown = e => {
+  if (e.key === "Enter") { e.preventDefault(); pkGo(); }
+  else if (e.key === "Escape") { e.preventDefault(); $("#pkCancel").click(); }
+  else if (e.key === "Tab" && !e.shiftKey && $("#pkPath").value.trim() && $("#pkPath").value !== pickPath) {
+    e.preventDefault(); pkComplete(); }      // while typing a path; otherwise Tab moves on as usual
+};
 $("#pkCancel").onclick = () => $("#picker").classList.remove("open");
-$("#pkSelect").onclick = () => { $("#picker").classList.remove("open"); pickCb && pickCb(pickPath); };
+$("#pkSelect").onclick = async () => {  // a path typed but not opened yet is checked and used
+  const v = $("#pkPath").value.trim();
+  if (v && v !== pickPath && !(await browse(v, true))) return;
+  $("#picker").classList.remove("open"); pickCb && pickCb(pickPath);
+};
 
 /* start */
 (async () => {

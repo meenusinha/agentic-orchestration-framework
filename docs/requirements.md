@@ -43,6 +43,7 @@ Status: **done** (implemented and tested) · **in progress** · **planned** · *
 | C5 | **Include or exclude folders**: an Index checkbox per folder, **Select all / Exclude all**, plus sub-folders or file patterns (typed or Browse…, inside the repository only); file types found only in excluded folders are not asked | done | step 4, `exclude` setting, `configure.py --exclude` |
 | C6 | Running setup again asks **what to overwrite** per repository (or all at once): folders/roles/file types, GraphRAG settings, Copilot instructions, agent skill; repositories removed in step 3 are disconnected, their files left as they are | done | step 5, `configure.py --replace-roles/--reset-settings/--keep/--drop` |
 | C7 | Generated files: `.vscode/mcp.json` (always regenerated), `.github/copilot-instructions.md`, agent skills in `.github/skills/`; `.rag_index/` added to `.gitignore` | done | `orchestrator/setup.py` |
+| C8 | **Folder dialog with a typed path**, as in the Windows and Linux folder dialogs: the folder shown is an editable address bar; type or paste a path and press Enter (or Go); `~`, `$HOME` / `%USERPROFILE%`, a drive such as `D:`, quotes around a pasted path, and paths relative to the folder shown (including `..`) work; suggestions while typing and Tab completion; **Select this folder** checks and uses a path typed but not opened yet; a missing folder or a file is reported and the listing stays | done | every Browse… dialog, `/api/fs` |
 
 ## 4. GraphRAG creation
 

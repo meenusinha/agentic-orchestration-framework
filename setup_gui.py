@@ -533,14 +533,37 @@ def job_clone(body):
 DRIVES = "::drives"          # Windows: the list of drives above every drive root
 
 
-def list_dir(path: str) -> dict:
+def typed_path(text: str, base: str = ""):
+    """A path as typed or pasted in a folder dialog → an absolute path (None when empty):
+    surrounding quotes removed, ~ and environment variables ($HOME, %USERPROFILE%) expanded,
+    a bare drive (D:) taken as its root, and a relative path read from the folder shown (base)."""
+    text = (text or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    if not text:
+        return None
+    text = os.path.expandvars(os.path.expanduser(text))
+    if WIN and len(text) == 2 and text[1] == ":" and text[0].isalpha():
+        text += "\\"
+    p = Path(text)
+    if not p.is_absolute():
+        p = Path(base or Path.home()).expanduser() / p
+    return p.resolve()
+
+
+def list_dir(path: str, base: str = "") -> dict:
     if WIN and path == DRIVES:
         import string
         drives = [f"{c}:\\" for c in string.ascii_uppercase if os.path.isdir(f"{c}:\\")]
         return {"path": "This PC", "parent": None, "git": False, "pickable": False,
                 "dirs": [{"name": d, "path": d, "git": False} for d in drives]}
-    p = Path(path or Path.home()).expanduser().resolve()
-    found = p.is_dir()
+    try:
+        p = typed_path(path, base) or Path.home()
+        found = p.is_dir()
+        reason = "" if found else ("file" if p.is_file() else "missing")
+    except (OSError, RuntimeError, ValueError):   # e.g. an invalid name, a symlink loop
+        p, found, reason = Path.home(), False, "missing"
+    asked = str(p)
     if not found:
         p = Path.home()
     dirs = []
@@ -556,7 +579,7 @@ def list_dir(path: str) -> dict:
             continue
     parent = str(p.parent) if p.parent != p else (DRIVES if WIN else None)
     return {"path": str(p), "parent": parent, "dirs": dirs, "git": (p / ".git").exists(), "pickable": True,
-            "found": found}
+            "found": found, "asked": asked, "reason": reason}
 
 
 # ── HTTP ──────────────────────────────────────────────────────────────────────
@@ -605,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/state":
                 return self._send(200, state())
             if u.path == "/api/fs":
-                return self._send(200, list_dir(q.get("path", [""])[0]))
+                return self._send(200, list_dir(q.get("path", [""])[0], q.get("base", [""])[0]))
             if u.path.startswith("/api/graph/"):
                 if not graph_ready():
                     return self._send(409, {"error": "Create the GraphRAG first (step 6)"})

@@ -355,6 +355,13 @@ Every path can be typed or pasted, as well as chosen with **Browse…**:
 - **Repositories** (step 3): type a repository's folder path and click **Add**, or type the
   folder to clone into.
 
+The **Browse…** dialog works like the Windows and Linux folder dialogs: the folder shown at the
+top is an address bar. Type or paste a path and press **Enter** (or **Go**) to open it, or type it
+and click **Select this folder** straight away. `~`, `$HOME` or `%USERPROFILE%`, a drive such as
+`D:`, quotes around a pasted path and paths relative to the folder shown (`src`, `..`) all work.
+While typing, matching folders are suggested, and **Tab** completes a folder name. A folder that
+doesn't exist, or a file, is reported and the dialog stays where it was.
+
 ---
 
 ## Day-to-day operation

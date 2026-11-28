@@ -615,6 +615,23 @@ def _run(a):
         check("typed paths: an existing folder is found, a missing one is reported",
               g.call("/api/fs?path=" + q(str(pg_dir)))[1].get("found") is True and
               g.call("/api/fs?path=" + q(str(pg_dir / "no-such-folder")))[1].get("found") is False)
+        fs_ = lambda path, base="": g.call("/api/fs?path=" + q(path) + "&base=" + q(base))[1]
+        home = str(Path.home().resolve())
+        env_home = "%USERPROFILE%" if os.name == "nt" else "$HOME"
+        sub = next((d.name for d in pg_dir.iterdir() if d.is_dir()), "")
+        a_file = next(f for f in (pg_dir / sub).rglob("*") if f.is_file())
+        typed = {"~": fs_("~").get("path") == home,
+                 env_home: fs_(env_home).get("path") == home,
+                 "quoted": fs_(f'"{pg_dir}"').get("path") == str(pg_dir.resolve()),
+                 "relative to the folder shown": fs_(sub, str(pg_dir)).get("path") == str((pg_dir / sub).resolve()),
+                 "..": fs_("..", str(pg_dir / sub)).get("path") == str(pg_dir.resolve()),
+                 "a file": fs_(str(a_file)).get("reason") == "file",
+                 "missing": fs_(str(pg_dir / "no-such-folder")).get("reason") == "missing"}
+        if os.name == "nt":
+            drive = str(pg_dir.resolve())[:2]
+            typed["bare drive"] = fs_(drive).get("path", "").rstrip("\\") == drive
+        check("typed paths as in a folder dialog: ~, environment variables, quotes, relative, .., file, missing",
+              all(typed.values()), ", ".join(k for k, v in typed.items() if not v) or "all")
         elsewhere = Path(tempfile.mkdtemp(prefix="ao-model-elsewhere-")) / "granite"
         shutil.copytree(a.model_from, elsewhere)
         ok, lines, _ = g.job("/api/model_path", {"path": str(elsewhere)})

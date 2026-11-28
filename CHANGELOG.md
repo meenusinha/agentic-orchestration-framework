@@ -36,6 +36,9 @@ First release for VS Code with GitHub Copilot, on Windows and Linux, under the A
   router settings; defaults shown, values validated, comments in config files kept.
 - **Typed paths** for the model folder (used in place, hash-checked) and for repositories.
   `test_mcp.py` uses the same model folder as the servers (`model_path`, or the bundled one).
+- **Folder dialog address bar**: every Browse… dialog takes a typed or pasted path, as in the
+  Windows and Linux folder dialogs (`~`, environment variables, drives, relative paths, Tab
+  completion and suggestions); a missing folder or a file is reported.
 - **Time estimate and batches** (step 6): each repository is divided into components; the
   time is estimated per component from a sample of the real code embedded on this computer,
   and files already in the GraphRAG are recognised. Large GraphRAGs can be created in
