@@ -102,7 +102,7 @@ browser. It runs on `127.0.0.1` only and is protected by a one-time token. Six s
 
 | Step | What you do |
 |---|---|
-| **1. Install** | Click **Install**. The hash-locked packages go into `.venv`; nothing is installed into your system Python. If they're already installed, choose **Keep and continue** or **Reinstall all packages** |
+| **1. Install** | Click **Install**. The hash-locked packages go into `.venv`; nothing is installed into your system Python. A progress bar shows the download, then the installation, package by package, with the time left. If they're already installed, choose **Keep and continue** or **Reinstall all packages** |
 | **2. Model** | Nothing to do: the included model is checked file by file against its pinned fingerprints (see [Model integrity](#model-integrity-hash-pinning)). Keep it, or type another folder holding the approved model to replace it. Only if `models/` is missing does it ask you to point to another copy |
 | **3. Repositories** | Add each repository to connect, at least two. Either type its folder path (or **Choose folder…**) for a repository you've already cloned, or **Clone from Git**: enter the URL and branch and choose the folder to clone into. If that folder already holds a clone of the same repository, it's updated and switched to the branch instead. Repositories connected before are listed; removing one disconnects it at step 5 (its files stay) |
 | **4. Review** | Check what the scan found: languages, size, processes and libraries, IDL interfaces and the role of each folder. **Choose which folders to index**: untick a folder to exclude it (**Select all** / **Exclude all** per repository), and add sub-folders or file patterns to exclude, typed or with **Browse…**. If a file type is unknown, say what it contains (implementation, interface, configuration, …) and which language to read it as; types found only in excluded folders aren't asked. **Map several at once:** the bar at the top lists every file type found, in all repositories — tick some (**Select unanswered** / **Select suggested** / **Select all**), choose the kind and language, **Apply**, and all their rows are filled in. Each row shows its state: red *needs an answer*, amber *suggested* (the scan's guess, not confirmed yet), green *accepted* Answers saved by an earlier setup are shown and can be changed |
@@ -177,6 +177,29 @@ overwritten without asking:
 Always updated, because they must match this framework version and this computer: the
 MCP server code in each repository's `mcp/` folder and the VS Code configuration
 `.vscode/mcp.json`. Your source code and your `knowledge/` folder are never changed.
+
+### Undo a step and start again from it
+
+Every step of the setup page has a **Start again from this step** bar once it, or a later step,
+has been done. **Undo and start again** undoes that step and every later one, newest first, and
+puts you back on that step. The bar lists exactly what will be undone.
+
+Before a step changes anything, what it is about to change is saved (once per setup session, so
+undo goes back to how things were before the step, however often you repeated it):
+
+| Step | Undo |
+|---|---|
+| 1. Install | Removes the packages this step added (a reinstall of the same versions changes nothing) |
+| 2. Model | Puts the model settings back; a model copied into the framework is removed or replaced by the earlier copy |
+| 3. Repositories | The list goes back to the repositories connected now. Folders cloned here stay on disk |
+| 4. Review | Your answers go back to the saved ones (the repositories are scanned again) |
+| 5. Configure | Every file the step wrote is put back as it was, or removed if it didn't exist: the repository's `mcp/` folder, `.vscode/mcp.json`, Copilot instructions, agent skills, `.gitignore`, `knowledge/` if it was created, and the framework's list of connected repositories. A repository configured for the first time is left exactly as it was (git status clean) |
+| 6. Create GraphRAG | The previous GraphRAG of each repository comes back (a copy is kept in `.rag_index/undo/` before building), or is removed if there was none; the batch choices too. **Free this space** deletes the copy, and the GraphRAG can't be undone then |
+
+The saved states are in `~/.agentic-orchestration/undo/` (the GraphRAG copies in each repository's
+`.rag_index/undo/`). Only the latest of each step is kept, and undoing a step uses it up. A
+GraphRAG that VS Code has open is restored through SQLite, so the running servers keep working.
+Changes made from the command line or the Settings page are not saved for undo.
 
 ---
 

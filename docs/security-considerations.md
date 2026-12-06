@@ -110,6 +110,7 @@ Applies to this repository (VS Code + GitHub Copilot; supported platforms Window
 | Data | Location | Contains | Protection |
 |---|---|---|---|
 | Code graph + vectors | `<repo>/.rag_index/` | Code excerpts (redacted), vectors | Folder `0700`, files `0600`, atomic writes, added to `.gitignore`; SQLite, no pickle |
+| Undo copies of the setup steps | `~/.agentic-orchestration/undo/`, `<repo>/.rag_index/undo/` | Copies of settings and generated files; the previous GraphRAG | Folders `0700`, GraphRAG copy `0600`; only the latest per step; removed when undone or freed |
 | Query reports | `<framework>/results/` | Code excerpts from results | Folder `0700`, files `0600`; git-ignored; never overwritten (new name per query) |
 | Logs | `~/.agentic-orchestration/logs/` | Tool calls; **code and question text hidden** unless `log_content: true` | `0600`, opened without following symlinks |
 | Model | `<framework>/models/` | Public model weights | Hash-checked at every start |

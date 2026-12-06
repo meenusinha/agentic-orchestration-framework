@@ -131,6 +131,8 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
 /* overwrite choices, estimate, batches, progress */
 .notice{border:1px solid #fde68a;background:var(--warn-soft);border-radius:10px;padding:12px 14px;margin:12px 0;font-size:13.5px}
 .notice.info{border-color:#bfdbfe;background:var(--accent-soft)}
+.undobar:empty{display:none}.undobar{border:1px dashed var(--line);border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:13.5px}
+.undobar ul{margin:6px 0 0 18px;padding:0}.undobar .log{margin-top:8px}
 .opts label{display:flex;gap:9px;align-items:flex-start;margin:7px 0;font-size:13.5px;color:var(--ink2)}.opts input{margin-top:3px}
 .opts .what{color:var(--muted);font-size:12px}
 .comps{max-height:340px;overflow:auto;border:1px solid var(--line2);border-radius:10px;margin-top:6px}.comps table{margin:0}
@@ -164,15 +166,18 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
   <main>
     <section data-step="install">
       <h2>1. Install</h2>
+      <div class="undobar" id="undo_install"></div>
       <p class="sub">Installs the hash-verified Python packages into the framework's own virtual environment. Nothing is installed into your system Python.</p>
       <div id="installStatus"></div>
       <div id="installAsk"></div>
       <div class="row"><button class="primary" id="installBtn">Install</button><span class="spacer"></span><button id="installNext" class="primary">Continue</button></div>
+      <div id="installProg"></div>
       <div class="log" id="installLog"></div>
     </section>
 
     <section data-step="model">
       <h2>2. Embedding model</h2>
+      <div class="undobar" id="undo_model"></div>
       <p class="sub">The approved model <code>ibm-granite/granite-embedding-small-english-r2</code> (Apache 2.0, ~95&nbsp;MB) is included in the framework's <code>models/</code> folder. Every file is checked against its pinned SHA-256 fingerprint. You can also type the path of another folder holding the approved model to use it in place — nothing is ever downloaded.</p>
       <div id="modelStatus"></div>
       <div id="modelChoices"></div>
@@ -181,6 +186,7 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
 
     <section data-step="repos">
       <h2>3. Repositories</h2>
+      <div class="undobar" id="undo_repos"></div>
       <p class="sub">Which repositories should be connected? Add at least two — for example the repo that holds the IDL interfaces, the server and the clients. Add each one either from a folder you have already cloned, or from its Git URL and branch.</p>
       <div id="repoList"></div>
       <div class="addgrid">
@@ -208,6 +214,7 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
 
     <section data-step="review">
       <h2>4. Review</h2>
+      <div class="undobar" id="undo_review"></div>
       <p class="sub">What the scan found in each repository. Choose which folders to index (untick a folder to exclude it), correct any folder role, and tell us what unknown file types contain — nothing is guessed silently.</p>
       <div id="reviewBody">Scanning…</div>
       <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="primary" id="reviewNext">Continue</button></div>
@@ -216,6 +223,7 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
 
     <section data-step="configure">
       <h2>5. Configure</h2>
+      <div class="undobar" id="undo_configure"></div>
       <p class="sub">Writes each repository's settings, connects the repos to each other and generates the VS Code + GitHub Copilot configuration (MCP servers, Copilot instructions and the agent skill).</p>
       <div id="configSummary"></div>
       <div class="row"><button class="primary" id="configureBtn">Configure</button></div>
@@ -224,6 +232,7 @@ color:var(--muted);font-size:10.5px;font-weight:700;vertical-align:1px}.tip:focu
 
     <section data-step="verify">
       <h2>6. Create GraphRAG</h2>
+      <div class="undobar" id="undo_verify"></div>
       <p class="sub" id="createAsk">Create the GraphRAG for these repositories now? It parses every repository into whole functions, classes and IDL operations, links them across repositories and builds the search index — locally, no AI service involved. First, an estimate of how long it takes on this computer: for large repositories you can create it in batches, a few components at a time.</p>
       <div id="estBox"></div>
       <div class="log" id="estLog"></div>
@@ -323,7 +332,7 @@ function nav() {
   document.querySelectorAll("nav li.reach").forEach(li => li.onclick = () => go(li.dataset.k));
   document.querySelectorAll("main section").forEach(s => s.classList.toggle("active", s.dataset.step === cur));
 }
-function go(k) { cur = k; nav(); ({model:showModel, repos:showRepos, review:showReview, configure:showConfigure, verify:showVerify, queries:showHistory, graph:showGraph, settings:showSettings})[k]?.(); window.scrollTo(0,0); }
+function go(k) { cur = k; nav(); if (STEPS.some(([s]) => s === k)) undoBar(k); ({model:showModel, repos:showRepos, review:showReview, configure:showConfigure, verify:showVerify, queries:showHistory, graph:showGraph, settings:showSettings})[k]?.(); window.scrollTo(0,0); }
 function finish(k, next) { done.add(k); go(next); }
 const status = (ok, text) => `<div class="status"><b class="${ok?"ok":"warn"}">${ok?"✓":"●"}</b>${text}</div>`;
 
@@ -338,7 +347,9 @@ async function showInstall() {
 }
 $("#installBtn").onclick = async () => {
   $("#installBtn").disabled = true;
-  try { await runJob(() => api("/api/install", {force: !!S.deps_ok}), $("#installLog")); S = await api("/api/state"); showInstall(); finish("install","model"); }
+  try { await runJob(() => api("/api/install", {force: !!S.deps_ok}), $("#installLog"),
+                     progressView($("#installProg"), null, S.deps_ok ? "Reinstalling the packages" : "Installing the packages", "Checking what is installed…", packageStage));
+        S = await api("/api/state"); showInstall(); finish("install","model"); }
   catch (e) { $("#installStatus").innerHTML = status(false, `<span class="bad">${esc(e.message)}</span>`); }
   $("#installBtn").disabled = false;
 };
@@ -737,20 +748,23 @@ function selectionBody() {
           fresh: Object.keys(FRESH).filter(n => FRESH[n]), plan: workPlan(selected)};
 }
 const STAGE = {read: "reading files", parse: "parsing", embed: "embedding", write: "saving"};
-function progressView(el, expected) {   // → onProgress callback that draws the bar with the time left
+function progressView(el, expected, title = "Creating the GraphRAG", first = "Loading the model…", describe = graphStage) {
+  // → onProgress callback that draws the bar with the time left
   const t0 = Date.now();
-  el.innerHTML = `<div class="prog"><div class="row"><b>Creating the GraphRAG</b><span class="spacer"></span><span class="small" id="${el.id}Pct">starting…</span></div>
-    <div class="pbar"><i id="${el.id}Bar"></i></div><div class="small" id="${el.id}Txt">Loading the model…</div></div>`;
+  el.innerHTML = `<div class="prog"><div class="row"><b>${esc(title)}</b><span class="spacer"></span><span class="small" id="${el.id}Pct">starting…</span></div>
+    <div class="pbar"><i id="${el.id}Bar"></i></div><div class="small" id="${el.id}Txt">${esc(first)}</div></div>`;
   return p => {
     const pct = Math.round(p.overall * 100), elapsed = (Date.now() - t0) / 1000;
     const leftAll = p.overall > 0.03 ? elapsed / p.overall * (1 - p.overall) : (expected ? Math.max(expected - elapsed, 0) : null);
     $(`#${el.id}Bar`).style.width = pct + "%";
     $(`#${el.id}Pct`).textContent = pct + "%" + (leftAll != null && p.overall < 1 ? " · " + fmtDur(leftAll) + " left" : "");
-    $(`#${el.id}Txt`).textContent = `${p.phase === "linking" ? "Linking" : "Building"} ${p.repo}: ${STAGE[p.stage] || p.stage}` +
-      (p.total > 1 ? ` ${p.done.toLocaleString()} / ${p.total.toLocaleString()} ${p.stage === "embed" ? "units" : "files"}` : "") +
-      (p.stage_seconds_left > 5 ? ` — this stage: ${fmtDur(p.stage_seconds_left)} left` : "");
+    $(`#${el.id}Txt`).textContent = describe(p) + (p.stage_seconds_left > 5 ? ` — this stage: ${fmtDur(p.stage_seconds_left)} left` : "");
   };
 }
+const graphStage = p => `${p.phase === "linking" ? "Linking" : "Building"} ${p.repo}: ${STAGE[p.stage] || p.stage}` +
+  (p.total > 1 ? ` ${p.done.toLocaleString()} / ${p.total.toLocaleString()} ${p.stage === "embed" ? "units" : "files"}` : "");
+const packageStage = p => p.overall >= 1 ? "All packages installed" :
+  `${p.stage === "download" ? "Downloading (or taking from the cache)" : "Installing"} — ${p.done} / ${p.total} packages` + (p.repo ? `: ${p.repo}` : "");
 async function createGraph(body) {
   document.querySelectorAll("#estBox button, #estBox input").forEach(b => b.disabled = true);
   $("#verifyResult").innerHTML = ""; $("#batchBox").innerHTML = "";
@@ -1120,6 +1134,46 @@ $("#pkSelect").onclick = async () => {  // a path typed but not opened yet is ch
   if (v && v !== pickPath && !(await browse(v, true))) return;
   $("#picker").classList.remove("open"); pickCb && pickCb(pickPath);
 };
+
+/* undo: every step can be undone, with every later one, to start again from it */
+const PAGE_ONLY = {repos: "The repository list goes back to the repositories connected now (folders cloned here stay on disk).",
+                   review: "Your answers in step 4 go back to the saved ones (the repositories are scanned again)."};
+function undoBar(k) {
+  const i = STEPS.findIndex(([s]) => s === k), later = STEPS.slice(i).map(([s]) => s), u = S.undo || {};
+  const saved = later.filter(s => u[s]);
+  const touched = later.some(s => done.has(s)) || saved.length;
+  if (!touched) { $("#undo_" + k).innerHTML = ""; return; }
+  const n = s => STEPS.findIndex(([x]) => x === s) + 1;
+  const items = later.flatMap(s => u[s] ? u[s].what.map(w => `Step ${n(s)}: ${esc(w)} <span class="small">(saved ${esc(u[s].when)})</span>`)
+    : PAGE_ONLY[s] ? (done.has(s) || s === k ? [`Step ${n(s)}: ${PAGE_ONLY[s]}`] : [])
+    : done.has(s) ? [`Step ${n(s)}: nothing saved to undo (done in an earlier setup before undo was available, or already undone) — it is marked as not done, so you can run it again`] : []);
+  const gb = u.verify && u.verify.graph_bytes;
+  $("#undo_" + k).innerHTML = `<div class="row"><span>↶ <b>Start again from this step</b> — undoes this step${i < STEPS.length - 1 ? " and every later one" : ""}:</span>
+      <span class="spacer"></span><button id="undoGo_${k}">Undo and start again</button></div>
+    <ul>${items.map(x => `<li>${x}</li>`).join("") || "<li>Nothing was changed on disk yet; the page's choices are reset.</li>"}</ul>
+    ${k === "verify" && gb ? `<div class="small" style="margin-top:6px">The previous GraphRAG copy takes ${fmtBytes(gb)}. <button class="link" id="undoFree">Free this space (the GraphRAG can't be undone then)</button></div>` : ""}
+    <div class="log" id="undoLog_${k}" style="display:none"></div>`;
+  $("#undoGo_" + k).onclick = () => undoFrom(k, saved.length > 0);
+  if ($("#undoFree")) $("#undoFree").onclick = async () => { S.undo = (await api("/api/undo/discard", {step: "verify"})).undo; undoBar(k); };
+}
+async function undoFrom(k, onDisk) {
+  const i = STEPS.findIndex(([s]) => s === k);
+  if (!confirm(`Undo step ${i + 1} (${STEPS[i][1]})${i < STEPS.length - 1 ? " and every later step" : ""} and start again from it?`)) return;
+  const btn = $("#undoGo_" + k); btn.disabled = true;
+  try {
+    if (estPromise) { btn.textContent = "Waiting for the estimate…"; try { await estPromise; } catch (e) { /* undone anyway */ } }
+    if (onDisk) await runJob(() => api("/api/undo", {step: k}), $("#undoLog_" + k));
+    const log = onDisk ? $("#undoLog_" + k).textContent : "";
+    S = await api("/api/state");
+    STEPS.slice(i).forEach(([s]) => done.delete(s));
+    repos = S.repos.slice(); scans = []; answers = {}; saved = {}; ow = {};
+    EST = null; SEL = {}; FRESH = {}; BATCH = 0; kgLoaded = false; fillRepoSelect();
+    ["installProg", "progBox", "verifyResult", "batchBox", "estBox"].forEach(id => { if ($("#" + id)) $("#" + id).innerHTML = ""; });
+    showInstall(); go(k);
+    $("#undo_" + k).innerHTML = status(true, `Step ${i + 1}${i < STEPS.length - 1 ? " and every later step" : ""} undone — start again here.`) +
+      (log ? `<div class="log" style="display:block">${esc(log)}</div>` : "");
+  } catch (e) { btn.disabled = false; $("#undoLog_" + k).style.display = "block"; $("#undoLog_" + k).textContent += "\nERROR: " + e.message; }
+}
 
 /* start */
 (async () => {

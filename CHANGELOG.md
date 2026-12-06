@@ -36,6 +36,10 @@ First release for VS Code with GitHub Copilot, on Windows and Linux, under the A
   router settings; defaults shown, values validated, comments in config files kept.
 - **Typed paths** for the model folder (used in place, hash-checked) and for repositories.
   `test_mcp.py` uses the same model folder as the servers (`model_path`, or the bundled one).
+- **Install progress**: step 1 shows a progress bar (download, then install, package by
+  package, with the time left); packages for other systems are left out.
+- **Undo and start again from any step**: each step can be undone, with every later one; what a
+  step changes is saved first (files, a copy of the previous GraphRAG, the installed packages).
 - **Folder dialog address bar**: every Browse… dialog takes a typed or pasted path, as in the
   Windows and Linux folder dialogs (`~`, environment variables, drives, relative paths, Tab
   completion and suggestions); a missing folder or a file is reported.

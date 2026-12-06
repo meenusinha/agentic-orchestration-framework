@@ -52,6 +52,8 @@ FW = Path(__file__).resolve().parent
 GUI = FW / "gui"
 sys.path.insert(0, str(GUI))
 import gitclone  # noqa: E402  (standard library only)
+import pipinstall  # noqa: E402  (standard library only)
+import undo  # noqa: E402  (standard library only)
 SCRIPTS = FW / "skills" / "cross-repo-feature-analysis" / "scripts"
 sys.path.insert(0, str(FW / "repo-agent" / "mcp"))
 from codegraph import settings  # noqa: E402  (standard library only)
@@ -66,6 +68,8 @@ def model_dir() -> Path:
     return settings.model_dir(FW, orch_cfg())
 WIN = os.name == "nt"
 TOKEN = secrets.token_urlsafe(24)
+UNDO = undo.UndoStore(FW, secrets.token_hex(8),       # one setup session = one saved state per step
+                      Path(os.environ["AO_UNDO_DIR"]) if os.environ.get("AO_UNDO_DIR") else None)  # tests only
 PORT = 0
 
 
@@ -319,23 +323,71 @@ def state() -> dict:
             "model_default_dir": str(settings.model_dir(FW, {})), "model_custom": bool(orch_cfg().get("model_path")),
             "model_copies": copies, "repos": [dict(r, existing=existing(r["path"])) for r in configured_repos()],
             "suggestions": suggestions(),
-            "graph_ready": graph_ready(), "results_dir": str(RESULTS),
+            "graph_ready": graph_ready(), "results_dir": str(RESULTS), "undo": UNDO.summary(),
             "home": str(Path.home()), "samples": gitclone.SAMPLE_REPOS, "git": gitclone.available()}
 
 
 # ── actions ───────────────────────────────────────────────────────────────────
+def installer(job: Job | None = None) -> pipinstall.LockedInstaller:
+    return pipinstall.LockedInstaller(sys.executable, FW / "requirements.lock",
+                                      log=job.log if job else (lambda line: None),
+                                      bar=(lambda b: setattr(job, "progress", b)) if job else (lambda b: None))
+
+
 def job_install(body):
-    """Install the hash-locked packages; force=True reinstalls every one of them (overwrite)."""
+    """Install the hash-locked packages with a progress bar; force=True reinstalls every one of
+    them (overwrite). What was installed before is saved first, so the step can be undone."""
     force = bool(body.get("force"))
 
     def run(job):
         WORKER.stop()
-        rc = stream(job, [sys.executable, "-m", "pip", "install", "--timeout", "60", "--retries", "5",
-                          *(["--force-reinstall", "--no-deps"] if force else []),
-                          "--require-hashes", "-r", FW / "requirements.lock"])
-        if rc != 0:
-            raise RuntimeError("installation failed")
+        inst = installer(job)
+        UNDO.save_packages("install", inst.installed())
+        result = inst.install(force)
+        UNDO.note_added("install", inst.installed())
         job.log("✓ requirements " + ("reinstalled" if force else "installed") + " (hash-verified)")
+        return result
+    return run
+
+
+# ── undo: what each step changes is saved before it changes it ───────────────
+def generated_paths(repo_path) -> list:
+    """What configuring a repository writes in it (and setup.py regenerates)."""
+    root = Path(repo_path).expanduser().resolve()
+    rel = ["mcp", ".vscode/mcp.json", ".github/copilot-instructions.md", ".github/skills/cross-repo-feature-analysis",
+           ".github/skills/graphrag-setup", ".gitignore"]
+    out = [(root / r, root) for r in rel]
+    if not (root / "knowledge").exists():           # created when missing; an existing one is never touched
+        out.append((root / "knowledge", root))
+    return out
+
+
+def framework_paths() -> list:
+    return [(ORCH_CFG, FW), (FW / "orchestrator" / ".vscode" / "mcp.json", FW)]
+
+
+def save_for_configure(step: str, repo_paths) -> None:
+    items = framework_paths()
+    for p in dict.fromkeys(str(Path(x).expanduser().resolve()) for x in repo_paths):
+        items += generated_paths(p)
+    UNDO.save_paths(step, items)
+
+
+def job_undo(body):
+    """Undo a step and every later one, newest first, back to how things were before them."""
+    step = str(body.get("step", ""))
+    if step not in undo.STEPS:
+        raise ValueError(f"unknown step {step!r}")
+
+    def run(job):
+        WORKER.stop()                                   # nothing may hold the graphs while they're restored
+        GRAPH.reset()
+        inst = installer(job)
+        steps = UNDO.undo_from(step, job.log, uninstall=inst.uninstall, list_installed=inst.installed)
+        job.log("✓ undone: " + (", ".join(f"step {undo.STEPS.index(s) + 1}" for s in reversed(steps))
+                                if steps else "nothing was saved for these steps"))
+        _MODEL_CHECK.update(key=None)
+        return {"undone": steps}
     return run
 
 
@@ -344,6 +396,8 @@ def job_model(body):
         path = str(body.get("path", "")).strip()
         if not path:
             raise RuntimeError("choose the folder that holds the model")
+        save_for_configure("model", [])
+        UNDO.save_paths("model", [(settings.model_dir(FW, {}), FW)])
         # copy only — the GUI never downloads; the copy is checked against the pinned SHA-256
         rc = stream(job, [sys.executable, SCRIPTS / "configure.py", "--framework", FW, "--model-only",
                           "--model-from", path])
@@ -404,6 +458,7 @@ def job_configure(body):
     def run(job):
         WORKER.stop()                                   # configuration changes → reload graphs on next query
         GRAPH.reset()
+        save_for_configure("configure", [r["path"] for r in body["repos"]] + [r["path"] for r in configured_repos()])
         rc = stream(job, cmd)
         if rc != 0:
             raise RuntimeError("configuration failed — see the log")
@@ -473,6 +528,7 @@ def job_model_path(body):
         problem = model_problem(folder)
         if problem:
             raise RuntimeError(f"{folder}: {problem}")
+        save_for_configure("model", [r["path"] for r in configured_repos()])   # setup.py rewrites them
         text = ORCH_CFG.read_text(encoding="utf-8")
         ORCH_CFG.write_text(set_yaml_key(text, "model_path", str(folder) if raw else None), encoding="utf-8")
         job.log(f"✓ model folder: {folder} (all files match their fingerprints)")
@@ -510,6 +566,10 @@ def job_verify(body=None):
     def run(job):
         WORKER.stop()                                   # nobody else holds the graphs while they're built
         GRAPH.reset()
+        repos = configured_repos()
+        UNDO.save_paths("verify", [(repo_cfg_path(r), Path(r["path"]).expanduser()) for r in repos])
+        for r in repos:
+            UNDO.save_graph("verify", r["name"], Path(r["path"]).expanduser())
         if changes:
             write_settings(changes)
             job.log("Components for this batch saved for " + ", ".join(n for n, _, _, _ in changes))
@@ -701,6 +761,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"job": start_job("Estimate", job_estimate)})
             if u.path == "/api/verify":
                 return self._send(200, {"job": start_job("Create GraphRAG", job_verify(body))})
+            if u.path == "/api/undo":
+                return self._send(200, {"job": start_job("Undo", job_undo(body))})
+            if u.path == "/api/undo/discard":                # free the space of the saved copies (no undo)
+                step = str(body.get("step", ""))
+                if step not in undo.STEPS:
+                    return self._send(400, {"error": "unknown step"})
+                UNDO.discard(step)
+                return self._send(200, {"undo": UNDO.summary()})
             if u.path == "/api/clone":
                 return self._send(200, {"job": start_job("Clone", job_clone(body))})
             if u.path == "/api/query":

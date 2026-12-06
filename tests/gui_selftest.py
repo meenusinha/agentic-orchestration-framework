@@ -250,7 +250,8 @@ def _run(a):
         a.client_url = a.client_url or remotes["sample-client"]
     # a foreign PYTHONPATH (other tools' libraries) must be ignored by everything the GUI runs
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": make_foreign_pythonpath(),
-           "AO_PARALLEL_MIN_FILES": "1"}   # small test repositories still take the parallel (worker process) path
+           "AO_PARALLEL_MIN_FILES": "1",  # small test repositories still take the parallel (worker process) path
+           "AO_UNDO_DIR": tempfile.mkdtemp(prefix="ao-undo-")}   # saved states of the steps: not in the real home
     env.pop("VIRTUAL_ENV", None)
 
     print(f"\n1. Start the GUI ({sys.platform})", flush=True)
@@ -272,6 +273,9 @@ def _run(a):
         ok, lines, _ = g.job("/api/install", {})
         check("install (hash-verified) succeeded", ok, lines[-1] if lines else "")
         check("packages importable", g.call("/api/state")[1].get("deps_ok"))
+        check("install reports progress (a bar that reaches 100%)",
+              g.progress and g.progress[-1].get("phase") == "packages" and g.progress[-1].get("overall") == 1.0,
+              str(g.progress[-1:] if g.progress else None))
 
         print("\n4. Model (copy only)", flush=True)
         ok, lines, _ = g.job("/api/model", {"mode": "download"})
@@ -770,6 +774,60 @@ def _run(a):
         check("both agent skills installed in each repository (the setup skill as SKILL.md only)",
               (sk / "graphrag-setup" / "SKILL.md").is_file() and not (sk / "graphrag-setup" / "scripts").exists()
               and (sk / "cross-repo-feature-analysis" / "SKILL.md").is_file())
+
+        print("\n14a. Undo a step and start again from it", flush=True)
+        import sqlite3
+        def git_clean(path):
+            r = subprocess.run(["git", "status", "--porcelain", "--ignored"], cwd=path, capture_output=True, text=True)
+            return [l for l in r.stdout.splitlines() if l.strip()]
+        def node_count(repo_path):
+            db = Path(repo_path) / ".rag_index" / "graph.sqlite"
+            if not db.is_file():
+                return None
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                return c.execute("select count(*) from nodes").fetchone()[0]
+            finally:
+                c.close()
+        st = g.call("/api/state")[1]
+        u = st.get("undo", {})
+        check("state lists what can be undone per step (configure, create GraphRAG)",
+              "configure" in u and "verify" in u and any("GraphRAG of sample-server" in w for w in u["verify"]["what"]),
+              str({k: v["what"][:2] for k, v in u.items()}))
+        code, bad = g.call("/api/undo", {"step": "nonsense"})
+        check("undo refuses an unknown step", code == 400)
+        ok, lines, r = g.job("/api/undo", {"step": "verify"})
+        st = g.call("/api/state")[1]
+        check("undo step 6: the GraphRAG goes back to before the step (there was none) and the batch settings too",
+              ok and r == {"undone": ["verify"]} and not st.get("graph_ready") and node_count(srv_path) is None
+              and not read_yaml(srv_path / "mcp" / "config.yaml").get("deferred") and "verify" not in st.get("undo", {}),
+              lines[-1] if lines else "")
+        ok, lines, r = g.job("/api/undo", {"step": "configure"})
+        st = g.call("/api/state")[1]
+        check("undo step 5: the repositories are exactly as cloned (git status clean, nothing left behind)",
+              ok and not git_clean(srv_path) and not git_clean(cli_path),
+              "; ".join(git_clean(srv_path)[:3] + git_clean(cli_path)[:3]) or (lines[-1] if lines else ""))
+        check("undo step 5: the repositories are disconnected again and nothing is left to undo after it",
+              ok and not st.get("repos") and not {"configure", "verify"} & set(st.get("undo", {})), str(st.get("repos")))
+        ok, lines, _ = g.job("/api/configure", {"repos": plan})
+        ok2, lines2, _ = g.job("/api/verify", {})
+        n1 = node_count(srv_path)
+        check("start again from step 5: configure and create the GraphRAG again", ok and ok2 and n1,
+              (lines2 or lines or [""])[-1])
+        g.call("/api/undo/discard", {"step": "verify"})
+        check("the saved GraphRAG copy can be discarded to free its space",
+              "verify" not in g.call("/api/state")[1].get("undo", {}))
+        (srv_path / "src" / "added_after.c").write_text("int added_after(void) { return 1; }\n", encoding="utf-8")
+        ok, lines, _ = g.job("/api/verify", {})
+        n2 = node_count(srv_path)
+        u = g.call("/api/state")[1].get("undo", {}).get("verify", {})
+        ok3, lines3, _ = g.job("/api/undo", {"step": "verify"})
+        check("undo step 6 brings the previous GraphRAG back (copy kept before building)",
+              ok and n2 and n2 > n1 and u.get("graph_bytes", 0) > 0 and ok3 and node_count(srv_path) == n1,
+              f"before {n1}, after build {n2}, after undo {node_count(srv_path)}")
+        (srv_path / "src" / "added_after.c").unlink()
+        ok, lines, _ = g.job("/api/verify", {})
+        check("GraphRAG up to date again after undo", ok and g.call("/api/state")[1].get("graph_ready"))
 
         print("\n15. Restart: the GUI opens on the queries", flush=True)
         g.call("/api/quit", {})
