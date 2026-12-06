@@ -30,6 +30,7 @@ import numpy as np
 from demo_logger import log, content
 from codegraph.security import is_secret_file, redact  # noqa: F401  (re-exported for callers)
 from codegraph.embedcost import work as embed_work
+from codegraph.embedding import ThreadedEncoder
 from codegraph.indexer import IndexConfig, build
 from codegraph.search import GraphSearch
 from codegraph.store import Store
@@ -160,16 +161,18 @@ class RepoRAG:
                  candidate_pool: int = 60, rrf_k: int = 60, role_weights: dict = None, impact_depth: int = 2,
                  progress=None, chunking: str = "graph", chunk_lines: int = 60, chunk_overlap: int = 15,
                  skip_header_words: list = None, skip_patterns: list = None, io_workers: int = 8,
-                 parse_workers: int = 1):
+                 parse_workers: int = 1, include_folders: list = None, embed_threads: int = 1):
         self.repo_name = repo_name
         self.repo_root = Path(repo_root)
         self.top_k, self.budget = top_k, budget_tokens
         self.cfg = IndexConfig(repo_name, self.repo_root, roots, file_types, structure, extra_extensions, peers,
                                max_file_bytes=max_file_bytes, exclude=exclude, chunking=chunking,
                                chunk_lines=chunk_lines, chunk_overlap=chunk_overlap,
-                               skip_header_words=skip_header_words, skip_patterns=skip_patterns, io_workers=io_workers)
+                               skip_header_words=skip_header_words, skip_patterns=skip_patterns, io_workers=io_workers,
+                               include_folders=include_folders)
         self.parse_workers = parse_workers              # > 1 only in the setup page's / command line's build
         self.batch = max(1, int(embed_batch_size))
+        self.embed_threads = max(1, int(embed_threads))     # threads sharing the one loaded model
         self.search_opts = {"candidate_pool": candidate_pool, "rrf_k": rrf_k, "role_weights": role_weights}
         self.impact_depth = impact_depth
         # progress(stage, done, total, frac=None) while building; embedding also reports frac, its
@@ -196,12 +199,17 @@ class RepoRAG:
         out = []
         cost = [embed_work(len(t)) for t in texts]          # long texts cost more per character
         total_work, done_work = sum(cost) or 1.0, 0.0
-        for i in range(0, len(texts), self.batch):
-            self.progress("embed", i, len(texts), done_work / total_work)
+        starts = list(range(0, len(texts), self.batch))
+        batches = [texts[i:i + self.batch] for i in starts]
+        if len(batches) > 1 and self.embed_threads > 1:
+            log(self.repo_name, "INDEX", f"  Embedding with {self.embed_threads} threads sharing one model")
+        self.progress("embed", 0, len(texts), 0.0)
+        for b, vectors in enumerate(ThreadedEncoder(self._model, self.embed_threads).encode(batches)):
+            out.extend(vectors)
+            i = starts[b]
             done_work += sum(cost[i:i + self.batch])
-            out.extend(np.asarray(self._model.encode(texts[i:i + self.batch], normalize_embeddings=True,
-                                                     show_progress_bar=False), dtype=np.float32))
-            if len(texts) > 256 and (i // self.batch) % 10 == 0:
+            self.progress("embed", min(i + self.batch, len(texts)), len(texts), done_work / total_work)
+            if len(texts) > 256 and b % 10 == 0:
                 log(self.repo_name, "INDEX", f"  Embedding: {min(i + self.batch, len(texts))}/{len(texts)}")
         self.progress("embed", len(texts), len(texts), 1.0)
         return out

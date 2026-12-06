@@ -20,6 +20,8 @@ import time
 from pathlib import Path, PurePosixPath
 
 from . import chunking
+from .coverage import Coverage
+from .coverage import lines as coverage_lines
 from . import interfaces as ifc
 from . import parallel
 from .embedcost import work as embed_work
@@ -40,18 +42,26 @@ _FRAMEWORK_DIRS = (".github/skills/cross-repo-feature-analysis/",   # installed 
 EMBED_KINDS = {FUNCTION, METHOD, CLASS, TYPE, MACRO, IDL_INTERFACE, IDL_OPERATION, IDL_ATTRIBUTE, IDL_TYPE, DOC_SECTION, TEXT,
                MODULE, NAMESPACE, TARGET}
 NOT_SEARCHED_ROLES = {"test"}          # tests are evidence (TESTS edges), never results
-_SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".rag_index",
-              ".mypy_cache", ".pytest_cache", ".tox", "mcp", ".vscode", ".idea",
-              # build output: never source of truth
-              "build", "dist", "out", "target", "obj", ".gradle", "coverage", "htmlcov", ".next", ".turbo",
-              "site-packages", "bower_components", "Pods", "DerivedData", ".terraform", "knowledge.bak"}
+# Folders that never hold the repository's own text: version control, virtual environments,
+# caches, editor settings and this framework's own index. Never walked.
+_TOOL_DIRS = {".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".rag_index", ".mypy_cache", ".pytest_cache",
+              ".tox", ".vscode", ".idea", "site-packages"}
+# Build output and downloaded dependencies: skipped by default, but listed in the coverage report
+# (and in step 4) so a folder with one of these names that holds real source can be included
+# (setting include_folders).
+_OUTPUT_DIRS = {"node_modules", "build", "dist", "out", "target", "obj", ".gradle", "coverage", "htmlcov", ".next",
+                ".turbo", "bower_components", "Pods", "DerivedData", ".terraform", "knowledge.bak"}
+_OUTPUT_PREFIXES = ("cmake-build-",)
+HARD_MAX_BYTES = 50_000_000                        # larger files are listed, not indexed
+_LOCK_NAMES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "composer.lock",
+               "poetry.lock", "pipfile.lock", "gemfile.lock", "cargo.lock", "go.sum", "packages.lock.json"}
 _BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz",
                ".7z", ".tar", ".jar", ".war", ".class", ".o", ".obj", ".a", ".so", ".dylib", ".dll", ".exe", ".bin",
                ".pyc", ".whl", ".mat", ".fig", ".mp4", ".mov", ".mp3", ".wav", ".woff", ".woff2", ".ttf", ".otf",
                ".npy", ".npz", ".pkl", ".pickle", ".h5", ".onnx", ".pt", ".pth", ".safetensors", ".db", ".sqlite",
                ".lock", ".svg", ".ipynb", ".pptx", ".docx", ".xlsx"}
-# Common config / data formats: known, so never "unclassified", but not indexed unless the
-# developer opts in with file_types (e.g. ".yaml": {kind: config, parse_as: text}).
+# Common config / data / script formats: known, so never "unclassified"; indexed as plain text
+# unless the developer sets another kind (or "ignore") in file_types.
 _KNOWN_DATA_EXT = {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".properties", ".csv",
                    ".tsv", ".env", ".lock", ".log", ".txt", ".rst", ".adoc", ".html", ".css", ".scss", ".sql",
                    ".sh", ".bash", ".zsh", ".bat", ".ps1", ".cmake", ".mk", ".mak", ".gradle", ".in", ".am",
@@ -67,7 +77,8 @@ class IndexConfig:
                  structure: list | None = None, extra_extensions: list | None = None, peers: list | None = None,
                  max_file_bytes: int = 2_000_000, exclude: list | None = None, chunking: str = "graph",
                  chunk_lines: int = 60, chunk_overlap: int = 15, skip_header_words: list | None = None,
-                 skip_patterns: list | None = None, io_workers: int = parallel.IO_THREADS):
+                 skip_patterns: list | None = None, io_workers: int = parallel.IO_THREADS,
+                 include_folders: list | None = None):
         self.repo_name, self.repo_root = repo_name, Path(repo_root).resolve()
         self.roots = [Path(r).resolve() for r in roots]
         self.file_types = {k.lower() if k.startswith(".") else k: v for k, v in (file_types or {}).items()}
@@ -77,6 +88,7 @@ class IndexConfig:
         self.peers = peers or []                         # [{"name":…, "path":…}]
         self.max_file_bytes = max_file_bytes
         self.exclude = [e.replace("\\", "/").strip("/") for e in (exclude or []) if e.strip()]
+        self.include_folders = [e.replace("\\", "/").strip("/") for e in (include_folders or []) if e.strip()]
         self.chunking = chunking if chunking in ("graph", "sliding", "hybrid") else "graph"   # chunking.MODES
         self.chunk_lines = max(int(chunk_lines), 1)
         self.chunk_overlap = min(max(int(chunk_overlap), 0), self.chunk_lines - 1)
@@ -88,18 +100,30 @@ class IndexConfig:
             "format": INDEX_FORMAT, "code": _code_version(), "model": model_sha,
             "roots": [str(r) for r in self.roots],
             "file_types": self.file_types, "structure": self.structure, "exclude": self.exclude,
+            "include_folders": self.include_folders,
             "max_file_bytes": self.max_file_bytes, "chunking": self.chunking,
-            "chunks": [self.chunk_lines, self.chunk_overlap] if self.chunking != "graph" else None,
+            "chunks": [self.chunk_lines, self.chunk_overlap],   # block size in graph mode too
             "skip": [self.skip.header_words, self.skip.patterns]}, sort_keys=True).encode()).hexdigest()
 
     def excluded(self, rel: str) -> bool:
         """rel matches an exclude glob, or lies inside a folder that does (build/** or build)."""
-        parts = rel.split("/")
-        for pat in self.exclude:
-            if fnmatch.fnmatch(rel, pat) or any(fnmatch.fnmatch("/".join(parts[:i]), pat.rstrip("/*").rstrip("/") or pat)
-                                                for i in range(1, len(parts))):
+        return glob_match(rel, self.exclude)
+
+    def output_folder_included(self, rel_dir: str) -> bool:
+        return glob_match(rel_dir, self.include_folders)
+
+
+def glob_match(rel: str, patterns: list) -> bool:
+    """rel (a/b/c) matches a pattern itself or lies inside a folder that does. "**/name" matches
+    at any depth, including the top (like .gitignore)."""
+    parts = rel.split("/")
+    for pat in patterns:
+        alts = (pat, pat[3:]) if pat.startswith("**/") else (pat,)
+        for p in alts:
+            folder = p.rstrip("/*").rstrip("/") or p
+            if fnmatch.fnmatch(rel, p) or any(fnmatch.fnmatch("/".join(parts[:i]), folder) for i in range(1, len(parts))):
                 return True
-        return False
+    return False
 
 
 def _code_version() -> str:
@@ -111,17 +135,44 @@ def _code_version() -> str:
     return h.hexdigest()[:16]
 
 
-def collect_files(cfg: IndexConfig):
+def _is_output_dir(name: str) -> bool:
+    return name in _OUTPUT_DIRS or name.startswith(_OUTPUT_PREFIXES)
+
+
+def _is_framework_install(path: Path) -> bool:
+    """<repo>/mcp installed by this framework (its server and index code), not the repo's own."""
+    return (path / "mcp_server.py").is_file() and (path / "codegraph").is_dir()
+
+
+def collect_files(cfg: IndexConfig, coverage: Coverage | None = None):
     """→ (indexable [(rel, abs, lang)], unclassified {ext: [sample rel paths]}, skipped_secret count)
     The folders are walked in order; the per-file checks that read from disk run in threads
-    (cfg.io_workers), and their results are combined in the same order."""
+    (cfg.io_workers), and their results are combined in the same order. Every file found that is
+    not indexable is recorded in `coverage` with its reason."""
+    cov = coverage or Coverage()
     candidates, seen = [], set()
     for root in cfg.roots:
         if not root.exists():
             continue
         walk = [(str(root.parent), [], [root.name])] if root.is_file() else os.walk(root)
         for dp, dn, fns in walk:
-            dn[:] = sorted(d for d in dn if d not in _SKIP_DIRS and not d.startswith((".rag", "cmake-build-")))
+            try:
+                rel_dp = Path(dp).resolve().relative_to(cfg.repo_root).as_posix()
+            except ValueError:
+                rel_dp = None
+            keep = []
+            for d in sorted(dn):
+                rel_d = d if rel_dp in (None, ".", "") else f"{rel_dp}/{d}"
+                if d in _TOOL_DIRS or d.startswith(".rag"):
+                    continue
+                if d == "mcp" and rel_dp in (".", "") and _is_framework_install(Path(dp) / d):
+                    continue
+                if _is_output_dir(d) and not cfg.output_folder_included(rel_d):
+                    if not cfg.excluded(rel_d):
+                        cov.skip_folder("output_folder", rel_d)
+                    continue
+                keep.append(d)
+            dn[:] = keep
             for fn in sorted(fns):
                 ab = Path(dp) / fn
                 try:
@@ -131,34 +182,72 @@ def collect_files(cfg: IndexConfig):
                 if rel in seen:
                     continue
                 seen.add(rel)
-                if cfg.excluded(rel) or rel.startswith(_FRAMEWORK_DIRS):
+                if rel.startswith(_FRAMEWORK_DIRS):
+                    continue
+                cov.file_found()
+                if cfg.excluded(rel):
+                    cov.skip("excluded", rel)
                     continue
                 candidates.append((rel, ab, fn))
     out, unknown, secrets = [], {}, 0
     for kind, rel, ab, value in parallel.io_map(lambda c: _classify(cfg, *c), candidates, cfg.io_workers):
         if kind == "secret":
             secrets += 1
+            cov.skip("secret", rel)
         elif kind == "unknown":
             unknown.setdefault(value, []).append(rel)
+            cov.skip("unclassified", rel)
         elif kind == "index":
             out.append((rel, ab, value))
+            if not PurePosixPath(rel).suffix and value == "text":
+                cov.note("no_extension", rel)
+        elif kind == "framework":
+            cov.found -= 1                              # our own template: not the repository's content
+        else:
+            cov.skip(value, rel)
     return out, unknown, secrets
 
 
 def _classify(cfg: IndexConfig, rel: str, ab: Path, fn: str) -> tuple:
-    """One file → ("secret"|"skip"|"unknown"|"index", rel, path, extension or language)."""
+    """One file → ("secret"|"skip"|"unknown"|"index"|"framework", rel, path, value): the language
+    for "index", the extension for "unknown", the reason for "skip"."""
     if is_secret_file(ab):
         return "secret", rel, ab, None
     ext = PurePosixPath(fn).suffix.lower()
-    if ext in _BINARY_EXT or _is_framework_file(ab):     # binaries; our own templates / instructions
-        return "skip", rel, ab, None
+    if _is_framework_file(ab):                          # our own templates / instructions
+        return "framework", rel, ab, None
+    ft = cfg.file_types.get(ext) or cfg.file_types.get(fn)
+    if ft is not None and str(ft.get("kind", "")).lower() == "ignore":
+        return "skip", rel, ab, "ignored_type"
     lang = language_for(rel, cfg.file_types)
     if lang:
         return "index", rel, ab, lang
-    ft = cfg.file_types.get(ext) or cfg.file_types.get(fn)
-    if ft is None and ext and ext not in _KNOWN_DATA_EXT and _looks_textual(ab):
+    if ext in _BINARY_EXT:
+        return "skip", rel, ab, "binary"
+    if fn.lower() in _LOCK_NAMES:
+        return "skip", rel, ab, "lock_file"
+    textual, shebang = _text_kind(ab)
+    if not textual:
+        return "skip", rel, ab, ("unreadable" if textual is None else "binary")
+    if ext and ext not in _KNOWN_DATA_EXT:
         return "unknown", rel, ab, ext
-    return "skip", rel, ab, None
+    return "index", rel, ab, shebang or "text"          # config, data, scripts, files without an extension
+
+
+_SHEBANG = (("python", "python"), ("perl", "perl"))
+
+
+def _text_kind(path: Path) -> tuple:
+    """→ (True if text / False if binary / None if unreadable, language from a #! line or "")."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return None, ""
+    if b"\x00" in head:
+        return False, ""
+    first = head.split(b"\n", 1)[0].decode("utf-8", "replace") if head.startswith(b"#!") else ""
+    return True, next((lang for key, lang in _SHEBANG if key in first), "")
 
 
 def _is_framework_file(path: Path) -> bool:
@@ -169,15 +258,6 @@ def _is_framework_file(path: Path) -> bool:
             return _NOT_INDEXED_MARK in f.read(400)
     except OSError:
         return False
-
-
-def _looks_textual(path: Path) -> bool:
-    try:
-        with open(path, "rb") as f:
-            head = f.read(4096)
-    except OSError:
-        return False
-    return b"\x00" not in head and bool(head.strip())
 
 
 def _no_progress(*args, **kwargs) -> None:
@@ -216,19 +296,26 @@ def build(cfg: IndexConfig, store: Store, embedder, model_sha: str, log=lambda *
     processes (only from the setup page's / command line's build, see parallel.py)."""
     t0 = time.time()
     t_start = time.perf_counter()                       # reading + parsing + linking, for the speed record
-    files, unknown, secret_files = collect_files(cfg)
+    cov = Coverage()
+    files, unknown, secret_files = collect_files(cfg, cov)
     hashes = {}
     sources = {}
     progress("read", 0, len(files))
     for i, (rel, lang, raw, sha) in enumerate(parallel.io_map(_read, files, cfg.io_workers)):
         progress("read", i, len(files))
         if raw is None:
-            continue
-        if len(raw) > cfg.max_file_bytes:
-            log("WARN", f"  skipping {rel}: larger than {cfg.max_file_bytes} bytes")
+            cov.skip("unreadable", rel)
             continue
         if _NOT_INDEXED_MARK in raw[:300]:         # framework's own instruction templates
+            cov.found -= 1
             continue
+        if len(raw) > HARD_MAX_BYTES:
+            cov.skip("too_large", rel)
+            log("WARN", f"  not indexed: {rel} is larger than {HARD_MAX_BYTES // 1_000_000} MB")
+            continue
+        if len(raw) > cfg.max_file_bytes:
+            cov.note("large_as_text", rel)                 # too large to parse: indexed as plain text blocks
+            lang = "text"
         hashes[rel] = sha
         sources[rel] = (raw.decode("utf-8", "replace"), lang)
     fp = cfg.fingerprint(model_sha)
@@ -237,7 +324,8 @@ def build(cfg: IndexConfig, store: Store, embedder, model_sha: str, log=lambda *
             store.meta("peer_signature") == peer_sig:
         log("INDEX", f"Code graph up to date ({len(hashes)} files)")
         progress("write", 1, 1)
-        return {"rebuilt": False, "files": len(hashes), "unclassified": store.meta("unclassified", {})}
+        return {"rebuilt": False, "files": len(hashes), "unclassified": store.meta("unclassified", {}),
+                "coverage": store.meta("coverage", {})}
 
     # ── parse ────────────────────────────────────────────────────────────────
     st = resolve(cfg.repo_root, sorted(sources), cfg.structure)
@@ -258,9 +346,10 @@ def build(cfg: IndexConfig, store: Store, embedder, model_sha: str, log=lambda *
         if n_skipped:
             skipped_files += 1
             skipped_blocks += n_skipped
-        if tree is None:
-            log("WARN", f"  could not parse {rel}: {error}")
-            continue
+        if tree is None:                                # never dropped: its text is still searchable
+            log("WARN", f"  could not parse {rel} ({error}): indexed as plain text")
+            cov.note("parse_error_as_text", rel)
+            tree = extract(rel, text, "text")
         trees[rel] = tree
     if secret_files:
         log("WARN", f"  Skipped {secret_files} secret-store file(s)")
@@ -307,6 +396,19 @@ def build(cfg: IndexConfig, store: Store, embedder, model_sha: str, log=lambda *
     for rel, root in trees.items():
         file_mode[rel] = "graph" if st.index_mode.get(rel) == "signatures" else cfg.chunking
         edges += chunking.add_chunks(root, texts.get(rel, ""), file_mode[rel], cfg.chunk_lines, cfg.chunk_overlap)
+
+    # ── coverage: every indexed file must have something a search can return ───
+    cov.indexed = len(trees)
+    for rel, root in trees.items():
+        if root.role in NOT_SEARCHED_ROLES:
+            cov.note("not_returned_test", rel)
+        elif chunking.searchable(root, file_mode[rel]):
+            cov.searchable += 1
+        else:
+            cov.skip("empty", rel)
+    coverage = cov.summary()
+    for line in coverage_lines(coverage):
+        log("INDEX", line)
 
     parse_seconds = time.perf_counter() - t_start      # reading, parsing, structure, links and chunks
     # ── embeddings (only new/changed text) ───────────────────────────────────
@@ -368,6 +470,8 @@ def build(cfg: IndexConfig, store: Store, embedder, model_sha: str, log=lambda *
         store.set_meta(db, "peer_signature", peer_sig)
         store.set_meta(db, "unclassified", {k: v[:5] for k, v in unknown.items()})
         store.set_meta(db, "built_at", time.time())
+        store.set_meta(db, "coverage", coverage)
+        store.set_meta(db, "chunking", cfg.chunking)
         store.set_meta(db, "stats", {"files": len(trees), "nodes": len(all_nodes), "edges": len(edges),
                                      "interfaces_defined": len(defines),
                                      "implements": len(resolved["implements"]),
@@ -387,7 +491,7 @@ def build(cfg: IndexConfig, store: Store, embedder, model_sha: str, log=lambda *
             # this computer's real speed, for later time estimates
             "speed": {"parse_seconds": parse_seconds, "parse_bytes": sum(len(t) for t, _ in sources.values()),
                       "embed_seconds": embed_seconds, "embed_work": sum(embed_work(len(t)) for t in missing.values())},
-            "unclassified": {k: v[:5] for k, v in unknown.items()}}
+            "unclassified": {k: v[:5] for k, v in unknown.items()}, "coverage": coverage}
 
 
 _KIND_ROLE = {"interface": "interface", "idl": "interface", "implementation": "implementation",

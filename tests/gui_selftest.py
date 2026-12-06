@@ -500,7 +500,8 @@ def _run(a):
               "idl/" in names and "src/" in names, ", ".join(names[:8]))
         src = g.call("/api/graph/children?repo=sample-server&node=" + q("dir:src"))[1]["children"]
         srv = next((c for c in src if c["name"] == "server.cpp"), {})
-        ns = g.call("/api/graph/children?repo=sample-server&node=" + srv.get("id", "x"))[1].get("children", [])
+        ns = [c for c in g.call("/api/graph/children?repo=sample-server&node=" + srv.get("id", "x"))[1].get("children", [])
+              if c["kind"] == "namespace"]        # the file's other children: blocks of code outside units
         methods = g.call("/api/graph/children?repo=sample-server&node=" + ns[0]["id"])[1]["children"] if ns else []
         cs = next((m for m in methods if m["name"] == "checkStrength"), None)
         check("folder → file → namespace → method", cs is not None, " / ".join(["src", "server.cpp"] +
@@ -591,8 +592,13 @@ def _run(a):
         ok, lines, _ = g.job("/api/verify", {})
         code, rq = g.call("/api/query", {"mode": "search", "text": "password policy minimum length points", "repo": "sample-server"})
         hits = [h["node"] for x in rq.get("result", {}).get("repos", []) for h in x["hits"]]
-        check("sliding window: results are chunks with file and line range, at most the chunk size",
-              ok and hits and all(h["kind"] == "chunk" and h["lines"][1] - h["lines"][0] < 8 for h in hits),
+        whole = {(h["node"]["file"], h["node"]["lines"][0]) for x in rq.get("result", {}).get("repos", []) for h in x["hits"]
+                 for c in ((h.get("relations") or {}).get("covers") or []) if c.get("file") == h["node"]["file"]
+                 and c.get("line") == h["node"]["lines"][0]}
+        check("sliding window: results are chunks with file and line range, at most the chunk size "
+              "unless one whole structure is longer (never cut)",
+              ok and hits and all(h["kind"] == "chunk" and (h["lines"][1] - h["lines"][0] < 8 or
+                                                             (h["file"], h["lines"][0]) in whole) for h in hits),
               ", ".join(f"{h['file']}:{h['lines'][0]}-{h['lines'][1]}" for h in hits[:4]))
         rels = [h for x in rq.get("result", {}).get("repos", []) for h in x["hits"] if (h.get("relations") or {}).get("covers")]
         check("sliding window: a chunk lists the code it covers, with file names", rels and all(

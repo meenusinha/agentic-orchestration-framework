@@ -437,6 +437,11 @@ def configure_cmd(body: dict) -> list:
                 raise ValueError(f"{n}: exclude must be a list of paths")
             cmd += [a for g in r["exclude"] if g.strip() for a in ("--exclude", f"{n}={g.strip()}")] or \
                 ["--exclude", f"{n}="]
+        if "include_folders" in r:                      # build-output folders to index anyway ([] = none)
+            if not isinstance(r["include_folders"], list) or any(not isinstance(g, str) for g in r["include_folders"]):
+                raise ValueError(f"{n}: include_folders must be a list of paths")
+            cmd += [a for g in r["include_folders"] if g.strip() for a in ("--include-folder", f"{n}={g.strip()}")] or \
+                ["--include-folder", f"{n}="]
         if r.get("replace_roles"):
             cmd += ["--replace-roles", n]
         if r.get("reset_settings"):

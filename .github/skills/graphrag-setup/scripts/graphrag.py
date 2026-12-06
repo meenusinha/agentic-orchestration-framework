@@ -107,7 +107,7 @@ def indexable_files(ops, r: dict, with_exclusions: bool) -> list:
     s = ops.settings.load(rc)
     ic = IndexConfig(r["name"], root, ops.settings.roots(root, rc), rc.get("file_types"), rc.get("structure"),
                      rc.get("extra_extensions"), max_file_bytes=s["max_file_kb"] * 1024,
-                     exclude=s["exclude"] if with_exclusions else [])
+                     exclude=s["exclude"] if with_exclusions else [], include_folders=s["include_folders"])
     out = []
     for rel, ab, _ in collect_files(ic)[0]:
         try:
@@ -174,8 +174,10 @@ def cmd_status(ops, _args) -> int:
         root = Path(r["path"]).expanduser()
         s = ops.settings.load(ops.repo_cfg(r))
         store = Store.open_readonly(root / ".rag_index")
+        coverage = {}
         if store is not None:
             stats, built = store.meta("stats", {}), store.meta("built_at")
+            coverage = store.meta("coverage", {}) or {}
             store.close()
             graph = (f"GraphRAG built {time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}: "
                      f"{stats.get('files', 0)} files, {stats.get('nodes', 0)} units, {stats.get('edges', 0)} links"
@@ -190,6 +192,11 @@ def cmd_status(ops, _args) -> int:
               f" ({s['chunk_lines']} lines, {s['chunk_overlap']} overlap)"))
         print(f"    Skip rules:               header words: {', '.join(s['skip_header_words']) or 'none'}; "
               f"patterns: {len(s['skip_patterns'])}")
+        print(f"    Build-output folders indexed anyway: {', '.join(s['include_folders']) or 'none'}")
+        from codegraph.coverage import lines as coverage_lines
+        for line in coverage_lines(coverage, "    ") or (["    Coverage: not recorded yet — run `build`"] if graph
+                                                           != "GraphRAG not created yet" else []):
+            print(line)
     return 0
 
 
@@ -217,6 +224,21 @@ def cmd_folders(ops, args) -> int:
         if p and p not in exclude:
             exclude.append(p)
             changed = True
+    include_out = list(s["include_folders"])
+    for path in args.include_output or []:
+        p = path.strip().replace("\\", "/").strip("/")
+        if p and p not in include_out:
+            include_out.append(p)
+    for path in args.skip_output or []:
+        p = path.strip().replace("\\", "/").strip("/")
+        include_out = [e for e in include_out if e != p]
+    if include_out != s["include_folders"]:
+        try:
+            ops.write_settings(ops.plan_setting({r["name"]: include_out}, "include_folders"))
+        except ValueError as e:
+            sys.exit(f"ERROR: {e}")
+        print("Saved build-output folders to index. It applies at the next build (`build`).\n")
+        s = ops.settings.load(ops.repo_cfg(r))
     if changed:
         try:
             plan = ops.plan_setting({r["name"]: exclude}, "exclude")
@@ -235,7 +257,27 @@ def cmd_folders(ops, args) -> int:
     print("  Top-level files are always indexed.")
     if others:
         print(f"  Also excluded: {', '.join(others)}")
+    skipped = output_folders(ops, r)
+    if skipped:
+        print("  Skipped as build output or dependencies (index one with --include-output PATH):")
+        for f in skipped:
+            print(f"    {f}/")
+    if s["include_folders"]:
+        print(f"  Build-output folders indexed anyway: {', '.join(s['include_folders'])}")
     return 0
+
+
+def output_folders(ops, r: dict) -> list:
+    """Folders named like build output or dependencies that a build skips (not excluded by the developer)."""
+    from codegraph.coverage import Coverage
+    from codegraph.indexer import IndexConfig, collect_files
+    rc, root = ops.repo_cfg(r), Path(r["path"]).expanduser()
+    s = ops.settings.load(rc)
+    cov = Coverage()
+    collect_files(IndexConfig(r["name"], root, ops.settings.roots(root, rc), rc.get("file_types"), rc.get("structure"),
+                              rc.get("extra_extensions"), exclude=s["exclude"], include_folders=s["include_folders"]),
+                  cov)
+    return sorted(cov.folders.get("output_folder", []))
 
 
 def save_values(ops, repo: str, values: dict) -> bool:
@@ -466,6 +508,9 @@ def main() -> int:
     f.add_argument("--include", action="append", metavar="PATH", help="index an excluded folder again")
     f.add_argument("--exclude-all", action="store_true", help="exclude every top-level folder")
     f.add_argument("--include-all", action="store_true", help="remove every exclusion")
+    f.add_argument("--include-output", action="append", metavar="PATH",
+                   help="index a folder named like build output or dependencies (build, out, target, …) anyway")
+    f.add_argument("--skip-output", action="append", metavar="PATH", help="undo --include-output")
     c = sub.add_parser("chunking", help="how code is cut into searchable pieces")
     c.add_argument("repo")
     c.add_argument("--mode", choices=("graph", "sliding", "hybrid"))

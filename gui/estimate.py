@@ -92,7 +92,7 @@ def survey(repo: dict, tick) -> dict:
     """Files to index, grouped into components, with what is already in the GraphRAG."""
     import yaml
     from codegraph import components, settings
-    from codegraph.indexer import IndexConfig, collect_files
+    from codegraph.indexer import HARD_MAX_BYTES, IndexConfig, collect_files
     from codegraph.store import Store
     from codegraph.structure import resolve
     root = Path(repo["path"]).expanduser()
@@ -103,7 +103,8 @@ def survey(repo: dict, tick) -> dict:
     threads = io_workers(s["workers"])
     ic = IndexConfig(repo["name"], root, settings.roots(root, rc), rc.get("file_types"), rc.get("structure"),
                      rc.get("extra_extensions"), max_file_bytes=s["max_file_kb"] * 1024,
-                     exclude=s["exclude"], io_workers=threads)   # deferred components are listed too
+                     exclude=s["exclude"], io_workers=threads,   # deferred components are listed too
+                     include_folders=s["include_folders"])
     tick(f"{repo['name']}: listing files …", force=True)
     files, _, _ = collect_files(ic)
     def size_of(f):
@@ -111,15 +112,21 @@ def survey(repo: dict, tick) -> dict:
             return f[0], f[1], f[2], f[1].stat().st_size
         except OSError:
             return None
-    sized = [x for x in io_map(size_of, files, threads) if x and x[3] <= ic.max_file_bytes]
+    sized = [x for x in io_map(size_of, files, threads) if x and x[3] <= HARD_MAX_BYTES]   # larger: as plain text
     tick(f"{repo['name']}: reading folder roles and build files …", force=True)
     st = resolve(root, [rel for rel, _, _, _ in sized], ic.structure)
     share = {rel: embed_share(st.roles.get(rel, "implementation"), st.index_mode.get(rel, "full"))
              for rel, _, _, _ in sized}
     store = Store.open_readonly(root / ".rag_index")
     stored = store.file_hashes() if store is not None else {}
+    stored_mode = (store.meta("chunking") or "graph") if store is not None else s["chunking"]
+    # built before every line was searchable: unchanged files still get their blocks embedded
+    upgrade = store is not None and bool(stored) and store.meta("coverage") is None
     if store is not None:
         store.close()
+    if stored and (("sliding" in (stored_mode, s["chunking"]) and stored_mode != s["chunking"])
+                   or (upgrade and s["chunking"] == "sliding")):
+        stored, upgrade = {}, False                   # sliding chunks changed: no stored vector is reused
     candidates = [(rel, ab) for rel, ab, _, _ in sized if rel in stored]
     tick(f"{repo['name']}: checking what is already in the GraphRAG — {len(candidates)} files", force=True)
 
@@ -140,6 +147,9 @@ def survey(repo: dict, tick) -> dict:
                       # bytes a build embeds: all of them when starting from scratch, else the new ones
                       "embed_bytes_all": round(sum(size * share[rel] for rel, size in c.files)),
                       "embed_bytes": round(sum(size * share[rel] for rel, size in c.files if rel not in cached)),
+                      # cached files whose code outside units is embedded for the first time (upgrade)
+                      "upgrade_bytes": round(sum(size * share[rel] for rel, size in c.files if rel in cached))
+                                       if upgrade else 0,
                       "state": "indexed" if rels and n_cached == len(rels) else "partly" if n_cached else "new",
                       "deferred": c.path in deferred, "always": c.path == components.ALWAYS})
     return {"name": repo["name"], "path": str(root), "graph_exists": bool(stored), "components": comps,
@@ -192,7 +202,7 @@ def measure(sample: list, embed, tick, recorded: dict | None = None, index_opts:
     tick(f"Reading a sample of {len(sample)} files (speed from this computer's last build) …" if recorded else
          f"Measuring this computer's speed on {len(sample)} sample files …", force=True)
     texts, nbytes = [], 0
-    per_repo: dict[int, list] = {}                    # repository → [embedding work, source bytes]
+    per_repo: dict[int, list] = {}                    # repository → [embedding work, source bytes, block work]
     t0 = time.perf_counter()
     for rel, ab, lang, size, ri in sample:
         o = (index_opts or [{}] * (ri + 1))[ri] if index_opts and ri < len(index_opts) else {}
@@ -208,9 +218,11 @@ def measure(sample: list, embed, tick, recorded: dict | None = None, index_opts:
         nbytes += size
         mine = [_embed_text(n) for n in tree.walk() if chunking.embeddable(n, mode)]
         texts += mine
-        w = per_repo.setdefault(ri, [0.0, 0])
+        w = per_repo.setdefault(ri, [0.0, 0, 0.0])
         w[0] += sum(embed_work(len(x)) for x in mine)
         w[1] += size
+        w[2] += sum(embed_work(len(_embed_text(n))) for n in tree.walk()
+                    if n.kind == chunking.BLOCK and chunking.embeddable(n, mode))
     parse_s = time.perf_counter() - t0
     embed_s = 0.0
     if not recorded:                                  # a recorded build's speed makes this unnecessary
@@ -224,7 +236,9 @@ def measure(sample: list, embed, tick, recorded: dict | None = None, index_opts:
     out = {"sample_files": len(sample), "sample_bytes": nbytes, "sample_units": len(texts),
            "sample_parse": parse_s / nbytes, "sample_embed": embed_s / nbytes,
            # embedding work per byte of each repository, relative to the whole sample (chunking modes differ)
-           "repo_factor": {ri: (w / b) / (work / nbytes) for ri, (w, b) in per_repo.items() if b and work}}
+           "repo_factor": {ri: (w / b) / (work / nbytes) for ri, (w, b, _) in per_repo.items() if b and work},
+           # share of a repository's embedding work that is code outside units (blocks)
+           "block_share": {ri: bw / w for ri, (w, _, bw) in per_repo.items() if w}}
     if recorded:
         out.update(parse=recorded["parse_seconds_per_byte"],
                    embed=recorded["embed_seconds_per_work"] * work / nbytes, source="build",
@@ -258,9 +272,12 @@ def main():
                     buildspeed.load(rag._model_sha), [s.pop("_index") for s in surveys])
     for ri, s in enumerate(surveys):                  # scale each repository's embedding work by its mode
         f = rates.get("repo_factor", {}).get(ri, 1.0)
+        share = rates.get("block_share", {}).get(ri, 0.0)
         for c in s["components"]:
+            c["embed_bytes"] += c.pop("upgrade_bytes", 0) * share
             c["embed_bytes"], c["embed_bytes_all"] = round(c["embed_bytes"] * f), round(c["embed_bytes_all"] * f)
     rates.pop("repo_factor", None)
+    rates.pop("block_share", None)
     rates["model_load"] = load_s
     emit(event="result", ok=True, repos=surveys, rates=rates)
 

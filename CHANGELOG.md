@@ -10,6 +10,18 @@ First release for VS Code with GitHub Copilot, on Windows and Linux, under the A
 
 ### Added
 
+- **Every file in the GraphRAG, nothing cut.** Code outside functions and classes (globals,
+  tables, top-level script code) is searchable in every chunking mode. Configuration, data,
+  script and extension-less text files are indexed as text; files over the maximum size and
+  files that fail to parse are indexed as plain text instead of being dropped. Sliding
+  chunks are packed from whole structures, so no class, struct, enum, function or method is
+  cut. A coverage report per repository lists every file left out, with its reason, and the
+  skipped folders. New setting `include_folders` indexes build-output folders that hold code;
+  `**/name` in a pattern also matches at the top level.
+- **Faster embedding.** One thread per 2 CPU cores, all sharing one loaded model, each on part of every batch:
+  about 1.45 times faster on CPU than before, with the same vectors and memory use. Setting
+  `workers`: 0 = automatic, 1 = off.
+
 - **Setup page** (`setup_gui.py`), a local web page on `127.0.0.1` with a per-session
   token. Steps: install (hash-locked, into its own virtual environment), copy the approved
   embedding model (hash-verified, never downloaded), add repositories (an existing folder,

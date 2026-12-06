@@ -118,6 +118,7 @@ def main():
                                               "mcp-orchestration.log"))
     from repo_rag import RepoRAG
     from codegraph import settings
+    from codegraph.coverage import lines as coverage_lines
     model = settings.model_dir(FW, cfg)
     peers = [{"name": r["name"], "path": str(Path(r["path"]).expanduser())} for r in repos]
     rags, stats, speeds = {}, {}, []
@@ -145,6 +146,9 @@ def main():
             if st.get("rebuilt"):
                 emit(event="progress", msg=f"  {r['name']}: {st['files']} files, {st['nodes']} units — "
                                           f"{st.get('embedded', 0)} embedded, {st.get('reused', 0)} reused")
+                if p == 1:
+                    for line in coverage_lines(st.get("coverage") or {}, "    "):
+                        emit(event="progress", msg=line)
             else:
                 emit(event="progress", msg=f"  {r['name']}: up to date ({st.get('files', 0)} files)")
     import buildspeed
@@ -162,7 +166,8 @@ def main():
         out.append({"name": r["name"], "path": r["path"], "files": meta.get("files", 0),
                     "units": meta.get("nodes", 0), "links": meta.get("edges", 0),
                     "interfaces_defined": [d["id"] for d in reg.get("defines", [])],
-                    "unclassified": sorted((stats[r["name"]] or {}).get("unclassified", {}) or {})})
+                    "unclassified": sorted((stats[r["name"]] or {}).get("unclassified", {}) or {}),
+                    "coverage": rag.store.meta("coverage", {}) or {}})
     for r in repos:
         reg = json.loads((rags[r["name"]].index_dir / "interfaces.json").read_text())
         for l in reg.get("links", {}).get("implements", []):

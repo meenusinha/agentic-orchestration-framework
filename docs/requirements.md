@@ -61,13 +61,18 @@ Status: **done** (implemented and tested) · **in progress** · **planned** · *
 | G8 | The framework's own installed files (agent skills, generated instructions) are never indexed | done | `indexer.py` |
 | G9 | **Configurable chunking**, per repository: **knowledge graph** (whole units, default), **sliding window** (fixed-size chunks with overlap; results are chunks with file:line ranges), **hybrid** (whole units, plus overlapping windows embedded for long units; a hit returns the whole unit). Graph links are built in every mode. Chunk size and overlap configurable | done | `chunking.py`, Settings, `graphrag.py chunking`; design below |
 | G10 | **Skip rules**: content that must never be indexed, per repository — a header rule (remove the comment block at the top of a file if it contains given words, e.g. Author, Created, Date, Copyright; comment styles `/* */`, `//`, `#`, `--`, `%`, `;`) and advanced regex rules. Matched text is blanked before parsing, so line numbers stay correct. Preview (files matched, example) before saving; regexes validated (compile, length, test run) | done | `skiprules.py`, Settings (Preview), `graphrag.py skip`; design below |
+| G11 | **Every file is in the GraphRAG**: the content of every text file is indexed and searchable, in every chunking mode. Left out only: what the developer excludes (folders, patterns, components left for later, file types set to *ignore* or not answered yet), secret files, binary files, dependency lock files, files over 50 MB — and each of those is listed by name with its reason | done | `indexer.py`, `coverage.py`; design below |
+| G12 | **No structure is ever cut** into parts in any mode: classes, structs, enums, unions, typedefs, functions, methods, macros, IDL interfaces and operations, documentation sections stay whole in one result | done | `chunking.py` |
+| G13 | **Coverage report** after every build, per repository: files found, files searchable, and every file not indexed (or folder not walked) with the reason; on the setup page (step 6), in `graphrag.py status`, in the build log | done | `coverage.py`, step 6, `graphrag.py status` |
+| G14 | Folders named like build output or dependencies (`build`, `out`, `dist`, `target`, `obj`, `node_modules`, `cmake-build-*`, …) are skipped but **listed**, and can be included (`include_folders`, step 4, `graphrag.py folders --include-output`) | done | step 4, Settings |
+| G15 | Upgrading an existing GraphRAG to G11/G12 **reuses its stored vectors** (graph ↔ hybrid); only the newly searchable text is embedded. The time estimate counts that work | done | `estimate.py`; measured below |
 
 ### Design of G9 — configurable chunking
 
 | Setting (per repository, `mcp/config.yaml`, Settings page) | Default | Meaning |
 |---|---|---|
-| `chunking` | `graph` | `graph`: whole units, never cut (functions, classes, IDL operations, documentation sections). `sliding`: every file is cut into chunks of `chunk_lines` lines that overlap by `chunk_overlap` lines; results are chunks with file and line range. `hybrid`: whole units as results, and units longer than `chunk_lines` are also embedded as overlapping windows, so a match anywhere in a long unit finds it; a hit on a window returns its whole unit |
-| `chunk_lines` | 60 | Chunk (window) size in lines; 5–2000 |
+| `chunking` | `graph` | `graph`: whole units, never cut (functions, classes, IDL operations, documentation sections), plus blocks of the code between them (G11). `sliding` ("simple RAG"): chunks of about `chunk_lines` lines built from whole structures and blocks, never cutting a structure (G12); results are chunks with file and line range. `hybrid`: like graph, and units longer than `chunk_lines` are also embedded as overlapping windows, so a match anywhere in a long unit finds it; a hit on a window returns its whole unit |
+| `chunk_lines` | 60 | Chunk, window and block size in lines; 5–2000 (a structure is never cut to fit) |
 | `chunk_overlap` | 15 | Lines shared by neighbouring chunks; 0 to `chunk_lines` − 1 |
 
 - The graph (units, calls, includes, IDL links, test evidence, processes) is built in every mode,
@@ -79,6 +84,34 @@ Status: **done** (implemented and tested) · **in progress** · **planned** · *
 - Chunk nodes are not shown in the knowledge-graph tree view.
 - The time estimate counts the embedding work of the chosen mode (overlap means more text).
 - Changing a chunking setting rebuilds the GraphRAG; vectors of unchanged text are reused.
+
+### Design of G11–G14 — every file, nothing cut
+
+- **Code outside units** (globals, tables, includes, macros-and-data, top-level script code, a
+  header's prototypes) becomes **blocks** (`block` nodes) in graph and hybrid mode: the lines
+  not inside any class, struct, enum, function, method, macro, IDL item or documentation
+  section, cut at blank lines into blocks of at most `chunk_lines` lines. Blocks with only
+  brackets and punctuation are left out (a file with nothing else is listed as *empty*).
+- **Sliding window ("simple RAG")** builds chunks from whole pieces: structures (never cut) and
+  blocks of the code between them, packed up to about `chunk_lines` lines; overlap repeats
+  whole pieces only. A structure longer than `chunk_lines` is a chunk of its own, also embedded
+  as overlapping windows (children of the chunk) so a match anywhere in it finds it; a hit on a
+  window returns the whole chunk.
+- **Plain-text files** longer than `chunk_lines` are searched as blocks (one vector can't stand
+  for a long file).
+- **Files the parser fails on** and **files over `max_file_kb`** are indexed as plain text
+  blocks, not dropped. Files over 50 MB are listed, not indexed.
+- **Config, data and script formats** (`.json`, `.yaml`, `.xml`, `.ini`, `.sh`, `.sql`, `.txt`,
+  `.cmake`, project files, …) and **files without an extension** are indexed as text by default
+  (a `#!` line picks Python or Perl); set a type to *ignore* to leave it out. Dependency lock
+  files (`package-lock.json`, `yarn.lock`, `go.sum`, …) are listed, not indexed, unless given a
+  kind in `file_types`.
+- **Folders**: version control, virtual environments, caches, editor settings and the
+  framework's own `mcp/` install are never walked. Build-output and dependency folder names
+  are skipped and listed (G14).
+- **Check**: after parsing, every indexed file must have at least one searchable node; the
+  report lists any that hasn't.
+- `**/name` in `exclude` / `include_folders` matches at every depth, including the top level.
 
 ### Design of G10 — skip rules (content never indexed)
 
@@ -167,3 +200,4 @@ Status: **done** (implemented and tested) · **in progress** · **planned** · *
 | D10 | 2026-11-16 | Worker processes only in the setup page's and command line's build, started with "spawn", for 200+ files; the VS Code servers parse sequentially | On Windows a process starts by importing the main program again, and a server's main program builds its graph on import; forking a process that already runs threads is unsafe. Measured: threads alone did not speed up parsing (7.3 s → 7.9 s) |
 | D11 | 2026-12-06 | Undo keeps a copy of the previous GraphRAG before building (the developer's choice); undoing Install removes only what the step added | Undo must bring the previous GraphRAG back exactly; removing all packages would break an environment set up before |
 | D12 | 2026-12-06 | Install in two pip stages (download, then install in groups by size) with `--no-deps` and `pip check` afterwards | pip prints nothing while it installs one large set, so there was no progress to show; the lock file pins every dependency, and `pip check` confirms none is missing |
+| D13 | 2026-12-06 | Every line searchable in every mode (blocks for code outside units; sliding chunks from whole structures); default-skipped folder names and file types listed, not silent; config/script/extension-less files indexed as text by default | A GraphRAG of a large repository that silently missed globals, top-level script code, configuration and whole folders was not usable; the developer must be able to see everything that is not in it |

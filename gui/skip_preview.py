@@ -68,7 +68,8 @@ def main():
     rc, root = ops.repo_cfg(r), Path(r["path"]).expanduser()
     s = ops.settings.load(rc)
     ic = IndexConfig(r["name"], root, ops.settings.roots(root, rc), rc.get("file_types"), rc.get("structure"),
-                     rc.get("extra_extensions"), max_file_bytes=s["max_file_kb"] * 1024, exclude=s["exclude"])
+                     rc.get("extra_extensions"), max_file_bytes=s["max_file_kb"] * 1024, exclude=s["exclude"],
+                     include_folders=s["include_folders"])
     files = collect_files(ic)[0]
     rules = [("header", SkipRules(clean["skip_header_words"], []))] if clean["skip_header_words"] else []
     rules += [(f"pattern {i + 1}", SkipRules([], [p])) for i, p in enumerate(clean["skip_patterns"])]

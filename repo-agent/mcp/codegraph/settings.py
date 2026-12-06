@@ -25,15 +25,16 @@ REPO_SETTINGS = {
     "knowledge_path":     ("./knowledge", "creation", "Extra documentation folders", "paths", None, None),
     "exclude":            ([], "creation", "Paths never indexed (globs, e.g. build/** or *.generated.c)", "globs", None, None),
     "deferred":           ([], "creation", "Components left for a later batch (not indexed yet)", "globs", None, None),
+    "include_folders":    ([], "creation", "Build-output or dependency folders to index anyway (e.g. src/build)", "globs", None, None),
     "extra_extensions":   ([], "creation", "Extra file extensions to index as plain text (e.g. .tmpl)", "exts", None, None),
     "chunking":           ("graph", "creation", "Chunking method", "choice", ("graph", "sliding", "hybrid"), None),
-    "chunk_lines":        (60, "creation", "Chunk size in lines (sliding window, hybrid)", "int", 5, 2000),
+    "chunk_lines":        (60, "creation", "Chunk size in lines (also the size of blocks of code outside functions)", "int", 5, 2000),
     "chunk_overlap":      (15, "creation", "Overlap between chunks in lines", "int", 0, 1000),
     "skip_header_words":  ([], "creation", "Skip the top-of-file comment block if it contains any of these words", "words", None, None),
     "skip_patterns":      ([], "creation", "Text never indexed (regular expressions, one per line)", "regexes", None, None),
-    "max_file_kb":        (2000, "creation", "Files larger than this are skipped (KB)", "int", 10, 50000),
+    "max_file_kb":        (2000, "creation", "Files larger than this are indexed as plain text, not parsed (KB)", "int", 10, 50000),
     "embed_batch_size":   (64, "creation", "Units embedded per batch (higher = faster, more memory)", "int", 1, 512),
-    "workers":            (0, "creation", "Parallel workers for reading and parsing files (0 = automatic, 1 = off)", "int", 0, 64),
+    "workers":            (0, "creation", "Parallel workers for reading, parsing and embedding (0 = automatic, 1 = off)", "int", 0, 64),
     "refresh_seconds":    (60, "creation", "How often a server checks for changed files (seconds)", "int", 10, 3600),
     # ── Queries ──
     "top_k":              (5, "query", "Results per search, per repository", "int", 1, 20),
@@ -52,8 +53,10 @@ CREATION_KEYS = tuple(k for k, v in REPO_SETTINGS.items() if v[1] == "creation")
 # Longer explanations, shown when hovering over a setting on the setup page.
 HELP = {
     "src_path": "Which folders are parsed into the GraphRAG. \".\" indexes the whole repository; dependency, "
-                "build-output, virtual-environment and cache folders are skipped automatically. Give a list (e.g. "
-                "src, include, idl) to index only those folders.",
+                "virtual-environment and cache folders are skipped automatically; build-output and dependency "
+                "folders (build, out, dist, target, node_modules, …) are skipped and listed, see include_folders. Give a list (e.g. "
+                "src, include, idl) to index only those folders. Every file found is either indexed or listed, "
+                "with its reason, in the coverage report after each build.",
     "knowledge_path": "Folders with extra documentation (Markdown) outside the indexed folders. Markdown inside the "
                       "indexed folders is included anyway. Every document is split into heading sections, each "
                       "stored as one searchable unit.",
@@ -65,29 +68,42 @@ HELP = {
     "extra_extensions": "File types that aren't recognised automatically but should still be searchable. Their "
                         "files are stored as whole plain-text units (no functions or classes). For code in another "
                         "language, answer the question in the Review step instead.",
-    "chunking": "How code is cut into searchable pieces. graph: whole functions, classes, IDL operations and "
-                "documentation sections, never cut (default). sliding: every file in chunks of 'Chunk size' lines "
-                "overlapping by 'Overlap' lines; results are chunks with their line range, linked to the code they "
-                "cover. hybrid: whole units as results, but long units are also searched in overlapping windows, so "
-                "a match anywhere in them is found. Calls, IDL links and tests are built in every mode.",
-    "chunk_lines": "Size of one chunk (sliding) or window (hybrid), in lines. Smaller chunks match more precisely "
-                   "but carry less context. Not used in graph mode.",
-    "chunk_overlap": "How many lines neighbouring chunks share, so code at a chunk boundary is still found whole in "
-                     "one of them. Must be smaller than the chunk size. Not used in graph mode.",
+    "chunking": "How code is cut into searchable pieces. Every line of every file is searchable in every mode, and "
+                "no class, struct, enum, function, method or other structure is ever cut. graph: whole functions, "
+                "classes, IDL operations and documentation sections; the code between them (globals, tables, "
+                "includes, script code) in blocks of up to 'Chunk size' lines, cut at blank lines (default). "
+                "sliding (simple RAG): chunks of about 'Chunk size' lines built from whole structures and the code "
+                "between them; a structure longer than that is a chunk of its own; results are chunks with their "
+                "line range, linked to the code they cover. hybrid: like graph, and long units are also searched in "
+                "overlapping windows, so a match anywhere in them finds the whole unit (recommended for large "
+                "repositories). Calls, IDL links and tests are built in every mode. Changing graph ↔ hybrid reuses "
+                "every stored vector; changing to or from sliding embeds everything again.",
+    "chunk_lines": "Size of one chunk (sliding), window (hybrid) or block of code outside functions (every mode), "
+                   "in lines. Smaller chunks match more precisely but carry less context. A structure is never cut "
+                   "to fit.",
+    "chunk_overlap": "How many lines neighbouring chunks (sliding) or windows (hybrid) share, so code at a boundary "
+                     "is still found whole in one of them; in sliding mode only whole pieces are repeated. Must be "
+                     "smaller than the chunk size. Not used in graph mode.",
     "skip_header_words": "Words such as Author, Created, Date, Copyright. If the comment block at the top of a file "
                          "(/* */, //, #, --, %, ; or a Python docstring) contains any of them, the block is never "
                          "indexed. Line numbers stay correct. Use Preview to see which files it affects.",
     "skip_patterns": "Regular expressions, one per line (multi-line mode, ^ and $ match at each line). Every match "
                      "is never indexed — e.g. version-control keyword lines or generated banners. Line numbers stay "
                      "correct. Patterns that could take extremely long, like (a+)+, are refused. Use Preview first.",
-    "max_file_kb": "Files larger than this are skipped — usually generated, minified or data files. Raising it "
-                   "indexes them, but building takes longer and results get noisier.",
+    "max_file_kb": "Files larger than this are not parsed into functions and classes — usually generated, minified "
+                   "or data files — but their text is still indexed, as plain blocks, so it is searchable. Files over "
+                   "50 MB are listed in the coverage report and not indexed.",
+    "include_folders": "Folders named like build output or downloaded dependencies (build, out, dist, target, obj, "
+                       "node_modules, cmake-build-*, …) are skipped and listed in the coverage report. If such a "
+                       "folder holds real source, list it here (e.g. src/build or **/out) and it is indexed.",
     "embed_batch_size": "How many units are turned into vectors at once while building. Higher is faster but "
                         "uses more memory; lower it if a build runs out of memory. It doesn't change the results.",
-    "workers": "How many files are read and parsed at the same time when the GraphRAG is created. 0 picks it "
-               "automatically: 8 threads for reading and hashing files, and one worker process per CPU core for "
-               "parsing (setup page and command line only, for repositories of 200 files or more). 1 turns it off. "
-               "The result is the same either way; only the speed changes. Embedding already uses every core.",
+    "workers": "How many files are read, parsed and embedded at the same time when the GraphRAG is created. 0 "
+               "picks it automatically: 8 threads for reading and hashing files, one worker process per CPU core "
+               "for parsing (setup page and command line only, for repositories of 200 files or more), and one "
+               "embedding thread per 2 CPU cores, all sharing one loaded model. A number above 1 sets the "
+               "parsing processes and embedding threads to that number. 1 turns it off. "
+               "The result is the same either way; only the speed changes.",
     "refresh_seconds": "How often each running MCP server checks for changed files and updates the graph. Only "
                        "changed units are re-embedded. Lower = fresher results, a little more disk activity.",
     "top_k": "The maximum number of results one search returns from each repository. Copilot can ask for a "
@@ -236,7 +252,8 @@ def index_kwargs(repo_cfg: dict | None) -> dict:
     """What a build indexes, and how — identical in every builder (and when a running server
     re-reads its settings)."""
     s = load(repo_cfg)
-    return {"exclude": s["exclude"] + s["deferred"], "max_file_bytes": s["max_file_kb"] * 1024,
+    return {"exclude": s["exclude"] + s["deferred"], "include_folders": s["include_folders"],
+            "max_file_bytes": s["max_file_kb"] * 1024,
             "chunking": s["chunking"], "chunk_lines": s["chunk_lines"],
             "chunk_overlap": min(s["chunk_overlap"], s["chunk_lines"] - 1),
             "skip_header_words": s["skip_header_words"], "skip_patterns": s["skip_patterns"],
@@ -259,7 +276,13 @@ def rag_kwargs(repo_cfg: dict | None) -> dict:
     s = load(repo_cfg)
     return {"top_k": s["top_k"], "budget_tokens": s["result_budget_tokens"], "embed_batch_size": s["embed_batch_size"],
             "candidate_pool": s["candidate_pool"], "rrf_k": s["rrf_k"], "role_weights": s["role_weights"],
-            "impact_depth": s["impact_depth"], **index_kwargs(repo_cfg)}
+            "impact_depth": s["impact_depth"], "embed_threads": _embed_threads(s["workers"]),
+            **index_kwargs(repo_cfg)}
+
+
+def _embed_threads(setting: int) -> int:
+    from .embedding import embed_threads
+    return embed_threads(setting)
 
 
 def roots(repo_root, repo_cfg: dict | None) -> list[Path]:

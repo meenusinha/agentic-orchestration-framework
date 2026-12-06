@@ -6,6 +6,9 @@
      built locally from tests/fixtures, configures them, builds the GraphRAG, runs queries.
   2. Dependency audit: pip-audit against requirements.lock (known vulnerabilities).
   3. MCP smoke test (tests/smoke_test.py): starts the generated MCP servers as VS Code would.
+  4. Coverage test (tests/coverage_test.py): every file is searchable or listed with a reason,
+     in every chunking mode, and no class, struct or function is cut.
+  5. Embedding test (tests/embedding_test.py): threads sharing one model give the same vectors.
 
 Usage:
   python tests/run_all.py                        # uses the model bundled in models/
@@ -87,6 +90,10 @@ def main():
     results["MCP smoke test"] = mcp.exists() and step(
         "MCP smoke test (with a foreign PYTHONPATH that must be ignored)",
         [py, FW / "tests" / "smoke_test.py", mcp], env={**os.environ, "PYTHONPATH": make_foreign_pythonpath()})
+    results["coverage"] = step("Coverage test (every file in the GraphRAG, no structure cut)",
+                               [py, FW / "tests" / "coverage_test.py"])
+    results["embedding threads"] = step("Embedding test (threads sharing one model)",
+                                        [py, FW / "tests" / "embedding_test.py"])
     print("\n━━ Summary")
     for name, ok in results.items():
         print(f"   {'PASS' if ok else 'FAIL'}  {name}")

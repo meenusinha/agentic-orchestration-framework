@@ -144,8 +144,12 @@ def analyze(name: str, root: Path) -> dict:
         return dict(out, ok=False, error="not a repo itself — it contains separate repos: " + ", ".join(nested),
                     nested_repos=nested)
     cfg_now = _current_config(root)
-    cfg = IndexConfig(name, root, [root], cfg_now.get("file_types"), cfg_now.get("structure"))
-    files, unknown, secrets = collect_files(cfg)
+    from codegraph.coverage import Coverage
+    saved_include = [str(e) for e in (cfg_now.get("include_folders") or [])]
+    cfg = IndexConfig(name, root, [root], cfg_now.get("file_types"), cfg_now.get("structure"),
+                      include_folders=saved_include)
+    cov = Coverage()
+    files, unknown, secrets = collect_files(cfg, cov)
     rels = [rel for rel, _, _ in files]
     st = resolve(root, rels, cfg.structure)
     out["languages"] = dict(collections.Counter(lang for _, _, lang in files).most_common())
@@ -189,6 +193,9 @@ def analyze(name: str, root: Path) -> dict:
     out["files"], out["bytes"] = len(files), size
     out["saved_structure"] = cfg.structure
     out["saved_exclude"] = [str(e) for e in (cfg_now.get("exclude") or [])]
+    # folders named like build output or dependencies: skipped unless the developer includes them
+    out["output_folders"] = sorted(cov.folders.get("output_folder", []))
+    out["saved_include_folders"] = saved_include
     out["saved_types"] = [{"ext": ext, "kind": (ft or {}).get("kind", ""), "parse_as": (ft or {}).get("parse_as", "")}
                           for ext, ft in sorted((cfg_now.get("file_types") or {}).items())]
     out["unknown_types"] = []

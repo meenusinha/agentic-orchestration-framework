@@ -31,6 +31,7 @@ DOC_SECTION = "doc_section"
 TEXT = "text"                # whole file indexed as one unit (unknown/plain types)
 TARGET = "target"            # build target: executable / library (a process when executable)
 CHUNK = "chunk"              # window of lines (sliding-window or hybrid chunking)
+BLOCK = "block"              # code outside every unit (globals, tables, includes, script code), cut at blank lines
 
 CONTAINERS = {FILE, MODULE, NAMESPACE, CLASS, IDL_INTERFACE, DOC, TARGET}
 

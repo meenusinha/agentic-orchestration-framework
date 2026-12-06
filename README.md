@@ -149,7 +149,9 @@ estimate and lets you build in batches:
    Files are read and hashed by several threads, and parsed (with skip rules and secret
    redaction) by one worker process per CPU core — setting `workers`, 0 = automatic, 1 = off.
    On a 26 MB repository this cut reading, parsing and linking from 23 s to 9 s, with an
-   identical result. Embedding already uses every core.
+   identical result. Embedding runs in one thread per 2 CPU cores, all sharing one loaded
+   model, each on part of every batch: on CPU about 1.45 times faster
+   than one caller using every core, with the same vectors and no extra memory.
 5. **Next batch.** When a batch is done, the page lists what's still left and asks:
    **Create all remaining**, **Choose the next batch**, or **Stop here — add them later**.
    Copilot and the query field already work with what has been built. Each new batch only
@@ -295,7 +297,14 @@ from other repositories. Search results have a **show in graph** link.
 | Interfaces | IDL families (CORBA/OMG, DDS, MIDL, AIDL, Protocol Buffers, Thrift, ROS) and in-house dialects, recognised from their content or declared in step 4 |
 | Build facts | Makefiles, CMake, `compile_commands.json` — **read only, never executed** — to find processes and libraries |
 | Documentation | Markdown, by heading section |
-| Never indexed | Secret-store files (`.env`, keys, keystores, credential files); dependency, build-output and cache folders. Secret-looking values elsewhere are replaced with `[REDACTED]` |
+| Everything else | Configuration, data and script files, and text files without an extension, are indexed as text (a `#!` line picks Python or Perl). Files larger than the maximum file size are indexed as plain text blocks, not left out |
+| Never indexed | Secret-store files (`.env`, keys, keystores, credential files), binary and lock files, tool and cache folders. Build-output and dependency folders (`build`, `out`, `dist`, `target`, `node_modules`, …) are skipped but listed, and can be included (`include_folders`). Secret-looking values elsewhere are replaced with `[REDACTED]` |
+
+**Every file is accounted for.** Each build writes a coverage report per repository: files
+found, files searchable, and every file left out with its reason (excluded, secret, binary,
+lock file, unknown type, larger than 50 MB, unreadable, empty), plus the skipped folders. It
+is shown in step 6 (**Searchable** column, click for details), in the build log, and by
+`graphrag.py status`. A file is never left out silently.
 
 ## Settings
 
@@ -308,7 +317,8 @@ fills in the defaults.
 |---|---|---|---|
 | **GraphRAG creation** (per repository) | Folders to index (`src_path`) | `.` (the whole repository) | paths |
 | | Extra documentation folders (`knowledge_path`) | `./knowledge` | paths |
-| | Exclude (`exclude`) | none | globs, e.g. `build/**`, `*.generated.c`; also set in step 4 (untick a folder) |
+| | Exclude (`exclude`) | none | globs, e.g. `build/**`, `*.generated.c`; `**/name/**` excludes every folder called `name`, at any depth; also set in step 4 (untick a folder) |
+| | Include build-output folders (`include_folders`) | none | globs, e.g. `**/gen/**`; output folders that would be skipped but hold code you want indexed; also set in step 4 |
 | | Components left for a later batch (`deferred`) | none (everything) | folders; filled in by step 6 |
 | | Chunking method (`chunking`) | `graph` | `graph` · `sliding` · `hybrid` (see [Chunking and skip rules](#chunking-and-skip-rules)) |
 | | Chunk size (`chunk_lines`) | 60 lines | 5–2000; sliding window and hybrid |
@@ -316,7 +326,7 @@ fills in the defaults.
 | | Skip header words (`skip_header_words`) | none | e.g. `Author, Created, Date, Copyright` |
 | | Skip patterns (`skip_patterns`) | none | regular expressions, one per line |
 | | Extra file extensions indexed as text (`extra_extensions`) | none | e.g. `.tmpl` |
-| | Maximum file size (`max_file_kb`) | 2000 KB | 10–50000 |
+| | Maximum file size (`max_file_kb`) | 2000 KB | 10–50000; larger files are still indexed, as plain text blocks (up to 50 MB) |
 | | Embedding batch size (`embed_batch_size`) | 64 | 1–512 |
 | | Parallel workers (`workers`) | 0 (automatic) | 0–64; 1 = off |
 | | Change check interval (`refresh_seconds`) | 60 s | 10–3600 |
@@ -343,9 +353,12 @@ fills in the defaults.
 
 | Mode | Search results | Use it when |
 |---|---|---|
-| `graph` (default) | Whole functions, classes, IDL operations and documentation sections, never cut, with their class or module context | Almost always: answers contain complete units |
-| `sliding` | Chunks of *chunk size* lines that overlap by *overlap* lines, with file and line range; each chunk lists the code it covers and their calls, IDL links and tests | The code has few clear units (long scripts, generated or legacy code), or you prefer fixed-size pieces |
-| `hybrid` | Whole units, as in `graph`; units longer than the chunk size are also searched in overlapping windows, so a match deep inside a long function is found | The code has very long functions |
+| `graph` (default) | Whole functions, classes, IDL operations and documentation sections, never cut, with their class or module context. Code outside them (globals, tables, top-level script code) is searched in blocks | Almost always: answers contain complete units |
+| `sliding` | Chunks of about *chunk size* lines, packed from whole structures: a class, struct, enum, function or method is never cut. A structure longer than the chunk size is a chunk of its own (searched inside in windows, returned whole). Overlap repeats whole structures only | The code has few clear units (long scripts, generated or legacy code), or you prefer fixed-size pieces |
+| `hybrid` | As `graph`; units longer than the chunk size are also searched in overlapping windows, so a match deep inside a long function is found, and the whole unit is returned | The code has very long functions |
+
+In every mode, every line of every indexed file can be found, and no structure is cut in a
+result.
 
 The graph itself (calls, includes, IDL links, test evidence, processes) is built the same way in
 every mode, so trace interface and impact of change work in all three.
@@ -367,6 +380,11 @@ names and creation dates:
 Both are per repository, take effect when the GraphRAG is rebuilt (unchanged text keeps its
 vectors), and can also be set from Copilot Chat with `/graphrag-setup` or from the command line
 (`graphrag.py chunking …`, `graphrag.py skip …`).
+
+**After updating the framework:** run step 5 (**Configure**) again, so each repository gets
+the new indexing code, then step 6. Don't tick *Start from scratch*: vectors already computed
+are reused. Switching between `graph` and `hybrid` reuses them too; switching to or from
+`sliding` computes them again.
 
 ### Typing paths
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .model import (CALLS, CALLS_OPERATION, CHUNK, CLASS, CONTAINS, COVERS, DECLARES, DOCUMENTS, FILE, FUNCTION, FUNCTION_DECL,
+from .model import (CALLS, CALLS_OPERATION, CHUNK, CLASS, CONTAINS, COVERS, DECLARES, DOC, DOCUMENTS, FILE, FUNCTION, FUNCTION_DECL,
                     GENERATED_FROM, IDL_ATTRIBUTE, IDL_INTERFACE, IDL_OPERATION, IMPLEMENTS, METHOD, MODULE, NAMESPACE, TESTS)
 from .store import Store
 
@@ -93,7 +93,7 @@ class GraphSearch:
         merged: dict[str, float] = {}                 # hybrid chunking: a window's hit counts for its whole unit
         for uid, sc in fused.items():
             _, kind, parent = self.meta.get(uid, ("", "", ""))
-            if kind == CHUNK and parent and self.meta.get(parent, ("", "", ""))[1] != FILE:
+            if kind == CHUNK and parent and self.meta.get(parent, ("", "", ""))[1] not in (FILE, DOC):   # not a root
                 uid = parent
             merged[uid] = max(merged.get(uid, 0.0), sc)
         ranked = []
