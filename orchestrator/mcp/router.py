@@ -144,11 +144,13 @@ class OrchestratorRouter:
         return Store.open_readonly(self._repo_paths[name] / ".rag_index")
 
     def get_relevant_repos(
-        self, requesting_repo: str, feature_description: str, top_k: int = 2, timeout: int = 600
+        self, requesting_repo: str, feature_description: str, top_k: int = 0, timeout: int = 600
     ) -> tuple[list[str], dict[str, float]]:
         """Returns (selected_repo_names, all_scores); reasons are in self.last_reasons."""
         log("orchestrator_router", "ROUTING", f"Routing: {content(feature_description[:70])}")
         self.last_reasons: dict[str, list[str]] = {}
+        if top_k <= 0:                              # 0 = every other repository, ranked by relevance
+            top_k = sum(1 for n in self._repo_mcp_scripts if n != requesting_repo)
         try:
             return self._graph_route(requesting_repo, feature_description, top_k, timeout)
         except Exception as e:                      # never fail routing: fall back to the original method

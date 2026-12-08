@@ -18,6 +18,9 @@ First release for VS Code with GitHub Copilot, on Windows and Linux, under the A
   cut. A coverage report per repository lists every file left out, with its reason, and the
   skipped folders. New setting `include_folders` indexes build-output folders that hold code;
   `**/name` in a pattern also matches at the top level.
+- **The router searches every repository by default.** `router_top_repos` now defaults to 0,
+  meaning every other repository, ranked by relevance; set a number (up to 50) to keep only
+  the best-scoring ones. An existing `orchestrator/mcp/config.yaml` keeps its saved value.
 - **Faster embedding.** One thread per 2 CPU cores, all sharing one loaded model, each on part of every batch:
   about 1.45 times faster on CPU than before, with the same vectors and memory use. Setting
   `workers`: 0 = automatic, 1 = off.

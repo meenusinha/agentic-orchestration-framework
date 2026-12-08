@@ -45,7 +45,7 @@ REPO_SETTINGS = {
     "role_weights":       (DEFAULT_ROLE_WEIGHTS, "query", "Ranking weight per folder role (0 = never returned)", "weights", 0.0, 3.0),
 }
 ROUTER_SETTINGS = {
-    "router_top_repos":     (2, "router", "Repositories the router picks per request", "int", 1, 10),
+    "router_top_repos":     (0, "router", "Repositories the router picks per request (0 = all)", "int", 0, 50),
     "router_hits_per_repo": (6, "router", "Search hits per repository used for routing", "int", 1, 50),
 }
 CREATION_KEYS = tuple(k for k, v in REPO_SETTINGS.items() if v[1] == "creation")
@@ -120,7 +120,8 @@ HELP = {
                     "2 = their callers too. Deeper finds more indirect effects, with more noise.",
     "role_weights": "Each result's score is multiplied by the weight of its folder role, so that, for example, "
                     "interfaces rank higher and generated or vendored code lower. 0 = never returned.",
-    "router_top_repos": "How many other repositories the router selects for a Copilot request, in addition to any "
+    "router_top_repos": "How many other repositories the router selects for a Copilot request. 0 = every other "
+                        "repository, ranked by relevance. Otherwise the best-scoring ones, in addition to any "
                         "repository linked through an IDL interface the request touches.",
     "router_hits_per_repo": "How many search hits per repository the router looks at when judging how relevant "
                             "that repository is. Higher = better judgement, slightly slower.",

@@ -27,8 +27,9 @@ log_file: ~/.agentic-orchestration/logs/mcp-orchestration.log
 # Off by default so logs never hold source code.
 log_content: false
 
-# Router: repositories picked per request, and search hits per repository used for routing
-router_top_repos: 2
+# Router: repositories picked per request (0 = all, ranked by relevance), and search hits
+# per repository used for routing
+router_top_repos: 0
 router_hits_per_repo: 6
 
 # Embedding model folder, used in place and hash-checked like any copy.

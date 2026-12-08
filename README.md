@@ -336,7 +336,7 @@ fills in the defaults.
 | | Rank-fusion constant (`rrf_k`) | 60 | 1–1000 |
 | | Impact analysis depth, in caller levels (`impact_depth`) | 2 | 1–5 |
 | | Ranking weight per folder role (`role_weights`) | interface 1.15 · implementation, internal, library, docs, config 1.0 · tooling 0.85 · example 0.7 · external, build 0.6 · generated 0.5 · test 0 | 0–3 each |
-| **Router** (all repositories) | Repositories picked per request (`router_top_repos`) | 2 | 1–10 |
+| **Router** (all repositories) | Repositories picked per request (`router_top_repos`) | 0 (all, ranked by relevance) | 0–50 |
 | | Search hits per repository used for routing (`router_hits_per_repo`) | 6 | 1–50 |
 
 - **Creation settings** take effect when the GraphRAG is rebuilt. After saving, the page

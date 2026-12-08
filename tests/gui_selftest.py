@@ -526,7 +526,7 @@ def _run(a):
         code, st0 = g.call("/api/settings")
         srv0 = next((x for x in st0.get("repos", []) if x["name"] == "sample-server"), {})
         check("settings: every value has a default, and defaults apply",
-              code == 200 and srv0.get("values", {}).get("top_k") == 5 and st0["router"]["router_top_repos"] == 2
+              code == 200 and srv0.get("values", {}).get("top_k") == 5 and st0["router"]["router_top_repos"] == 0
               and all("default" in x for x in st0["spec"]), f"{len(st0.get('spec', []))} repository settings")
         no_help = [x["key"] for x in st0.get("spec", []) + st0.get("router_spec", []) if len(x.get("help", "")) < 40]
         no_role = [r for r in st0.get("defaults", {}).get("role_weights", {}) if len(st0.get("role_help", {}).get(r, "")) < 10]
@@ -553,7 +553,7 @@ def _run(a):
         n_srv = next((len(x["hits"]) for x in rq.get("result", {}).get("repos", []) if x["repo"] == "sample-server"), -1)
         check("query settings apply (top_k 3 for sample-server)", code == 200 and 0 < n_srv <= 3, f"{n_srv} results")
         g.call("/api/settings", {"repos": {"sample-server": {"top_k": 5, "result_budget_tokens": 6000, "exclude": []}},
-                                 "router": {"router_top_repos": 2}})
+                                 "router": {"router_top_repos": 0}})
         g.job("/api/verify", {})
 
         print("\n12a. Parallel reading and parsing", flush=True)
